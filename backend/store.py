@@ -1,11 +1,35 @@
 import json
 import os
+import shutil
 import sqlite3
 from pathlib import Path
 
 
 def database_path() -> Path:
     return Path(os.environ.get("SAVANT_DB_PATH", "data/sessions.sqlite3"))
+
+
+def source_dir(session_id: str) -> Path:
+    return database_path().parent / "sources" / session_id
+
+
+def save_source(session_id: str, filename: str, raw: bytes) -> Path:
+    directory = source_dir(session_id)
+    directory.mkdir(parents=True, exist_ok=True)
+    target = directory / filename
+    target.write_bytes(raw)
+    return target
+
+
+def get_source_path(session_id: str, filename: str) -> Path | None:
+    target = source_dir(session_id) / filename
+    return target if target.is_file() else None
+
+
+def delete_source(session_id: str) -> None:
+    directory = source_dir(session_id)
+    if directory.exists():
+        shutil.rmtree(directory, ignore_errors=True)
 
 
 def connect() -> sqlite3.Connection:
