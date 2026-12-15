@@ -1,6 +1,9 @@
 import asyncio
+import io
 import json
 import logging
+import mimetypes
+import re
 import threading
 import uuid
 from contextlib import asynccontextmanager
@@ -13,7 +16,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import narration, savant, store
+from . import ingest, narration, savant, store
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
@@ -120,7 +123,49 @@ def scene_audio(session_id: str, turn_index: int, scene_index: int):
     except Exception as exc:
         logger.exception("Kokoro narration failed")
         raise HTTPException(503, "Kokoro narration failed; check the server logs and model setup") from exc
-    return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+    return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "private, max-age=86400"})
+
+
+def _create_session_from_bytes(
+    filename: str,
+    raw: bytes,
+    is_image: bool,
+    style: str,
+    initial_prompt: str,
+    defer_processing: bool,
+) -> dict:
+    if style not in savant.STYLES and style not in savant.available_skills():
+        raise HTTPException(400, "Unknown visual style")
+    session_id = str(uuid.uuid4())
+    try:
+        api = savant.client()
+        uploaded = api.files.create(file=(filename, io.BytesIO(raw), "application/octet-stream"), purpose="assistants")
+    except Exception as exc:
+        raise upstream_error(exc) from exc
+    try:
+        store.save_source(session_id, filename, raw)
+        with store.connect() as db:
+            db.execute(
+                "INSERT INTO sessions (id, filename, file_id, is_image, style, initial_prompt, status) VALUES (?, ?, ?, ?, ?, ?, 'processing')",
+                (session_id, filename, uploaded.id, is_image, style, initial_prompt.strip()),
+            )
+    except Exception as exc:
+        store.delete_source(session_id)
+        try:
+            api.files.delete(uploaded.id)
+        except Exception:
+            logger.exception("Could not clean up Savant file %s after database failure", uploaded.id)
+        raise HTTPException(500, "Could not save session; check server logs for cleanup status") from exc
+    if defer_processing:
+        return public_session(session_or_404(session_id))
+    try:
+        savant.wait_for_file(api, uploaded.id)
+        with store.connect() as db:
+            db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
+    except Exception as exc:
+        logger.exception("File processing failed for session %s", session_id)
+        raise HTTPException(502, f"File processing failed for session {session_id}; retry or delete it: {exc}") from exc
+    return public_session(session_or_404(session_id))
 
 
 @app.post("/api/sessions", status_code=201)
@@ -143,34 +188,29 @@ def create_session(
     file.file.seek(0)
     if size == 0 or size > limit:
         raise HTTPException(413, f"File must be nonempty and at most {limit // (1024 * 1024)} MiB")
-    session_id = str(uuid.uuid4())
+    raw = file.file.read()
+    return _create_session_from_bytes(filename, raw, is_image, style, initial_prompt, defer_processing)
+
+
+class IngestUrlRequest(BaseModel):
+    url: str = Field(min_length=1, max_length=2000)
+    style: str = Field(min_length=1, max_length=100)
+    initial_prompt: str = Field(default="", max_length=4000)
+    search_query: str = Field(default="", max_length=400)
+
+
+@app.post("/api/sessions/ingest-url", status_code=201)
+def ingest_url_session(payload: IngestUrlRequest, defer_processing: bool = False):
+    if payload.style not in savant.STYLES and payload.style not in savant.available_skills():
+        raise HTTPException(400, "Unknown visual style")
     try:
-        api = savant.client()
-        uploaded = api.files.create(file=(filename, file.file, "application/octet-stream"), purpose="assistants")
+        filename, raw = ingest.ingest_url(payload.url, payload.search_query)
+    except ValueError as exc:
+        raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
-        raise upstream_error(exc) from exc
-    try:
-        with store.connect() as db:
-            db.execute(
-                "INSERT INTO sessions (id, filename, file_id, is_image, style, initial_prompt, status) VALUES (?, ?, ?, ?, ?, ?, 'processing')",
-                (session_id, filename, uploaded.id, is_image, style, initial_prompt.strip()),
-            )
-    except Exception as exc:
-        try:
-            api.files.delete(uploaded.id)
-        except Exception:
-            logger.exception("Could not clean up Savant file %s after database failure", uploaded.id)
-        raise HTTPException(500, "Could not save session; check server logs for cleanup status") from exc
-    if defer_processing:
-        return public_session(session_or_404(session_id))
-    try:
-        savant.wait_for_file(api, uploaded.id)
-        with store.connect() as db:
-            db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
-    except Exception as exc:
-        logger.exception("File processing failed for session %s", session_id)
-        raise HTTPException(502, f"File processing failed for session {session_id}; retry or delete it: {exc}") from exc
-    return public_session(session_or_404(session_id))
+        logger.exception("URL ingestion failed")
+        raise HTTPException(502, f"Could not ingest URL: {exc}") from exc
+    return _create_session_from_bytes(filename, raw, False, payload.style, payload.initial_prompt, defer_processing)
 
 
 class GenerateRequest(BaseModel):
@@ -179,6 +219,7 @@ class GenerateRequest(BaseModel):
     turn_index: int = Field(default=0, ge=0)
     scene_index: int | None = Field(default=None, ge=0)
     scene_time: float | None = Field(default=None, ge=0, le=120)
+    fast: bool = False
 
 
 def generation_question(session: dict, payload: GenerateRequest) -> str | None:
@@ -243,6 +284,7 @@ def generate(session_id: str, payload: GenerateRequest):
             response_id, result = savant.generate(
                 api, session, question, payload.scene_index, payload.scene_time, payload.turn_index,
                 **({"chapter_index": payload.chapter_index} if payload.chapter_index is not None else {}),
+                **({"fast": True} if payload.fast else {}),
             )
         except Exception as exc:
             raise upstream_error(exc) from exc
@@ -306,6 +348,7 @@ def stream_operation(session_id: str, payload: GenerateRequest, outline: bool):
                     provider_stream = savant.stream_generate(
                         session, question, payload.scene_index, payload.scene_time, payload.turn_index,
                         **({"chapter_index": payload.chapter_index} if payload.chapter_index is not None else {}),
+                        **({"fast": True} if payload.fast else {}),
                     )
                 async for event in provider_stream:
                     if event["type"] == "result":
@@ -354,6 +397,114 @@ def stream_operation(session_id: str, payload: GenerateRequest, outline: bool):
     )
 
 
+TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml"}
+MAX_PREVIEW_BYTES = 350_000
+
+
+def _split_text_sections(text: str) -> list[dict]:
+    lines = text.splitlines()
+    if not lines:
+        return []
+    sections: list[dict] = []
+    heading_re = re.compile(r"^\s*(#{1,4}\s+.+|[A-Z][A-Za-z0-9\s,:-]{3,60}:|\d+\.\s+[A-Z].+)$")
+    current_title = "Section 1"
+    current_start = 1
+    current_lines: list[str] = []
+
+    def flush(end_line: int) -> None:
+        body = "\n".join(current_lines).strip()
+        if body:
+            sections.append({
+                "index": len(sections),
+                "title": current_title,
+                "start_line": current_start,
+                "end_line": end_line,
+                "preview": body[:600],
+            })
+
+    for idx, line in enumerate(lines, start=1):
+        is_heading = bool(heading_re.match(line)) and len(current_lines) >= 3
+        if is_heading or len(current_lines) >= 45:
+            flush(idx - 1)
+            current_title = line.strip("# ").strip() or f"Lines {idx}-{idx + 44}"
+            current_start = idx
+            current_lines = [line]
+        else:
+            current_lines.append(line)
+    flush(len(lines))
+    return sections[:80]
+
+
+@app.get("/api/sessions/{session_id}/source")
+def session_source(session_id: str):
+    session = session_or_404(session_id)
+    filename = session["filename"]
+    path = store.get_source_path(session_id, filename)
+    if path is None:
+        return {
+            "available": False,
+            "filename": filename,
+            "is_image": session["is_image"],
+            "kind": "unavailable",
+            "sections": [],
+            "size_bytes": 0,
+        }
+    size_bytes = path.stat().st_size
+    ext = path.suffix.lower()
+    if session["is_image"]:
+        return {
+            "available": True,
+            "filename": filename,
+            "is_image": True,
+            "kind": "image",
+            "raw_url": f"/api/sessions/{session_id}/source/raw",
+            "sections": [],
+            "size_bytes": size_bytes,
+        }
+    if ext == ".pdf":
+        return {
+            "available": True,
+            "filename": filename,
+            "is_image": False,
+            "kind": "pdf",
+            "raw_url": f"/api/sessions/{session_id}/source/raw",
+            "sections": [],
+            "size_bytes": size_bytes,
+        }
+    if ext in TEXT_EXTENSIONS:
+        raw = path.read_bytes()[:MAX_PREVIEW_BYTES]
+        text = raw.decode("utf-8", errors="replace")
+        return {
+            "available": True,
+            "filename": filename,
+            "is_image": False,
+            "kind": "text",
+            "text": text,
+            "truncated": size_bytes > MAX_PREVIEW_BYTES,
+            "sections": _split_text_sections(text),
+            "size_bytes": size_bytes,
+        }
+    return {
+        "available": True,
+        "filename": filename,
+        "is_image": False,
+        "kind": "binary",
+        "raw_url": f"/api/sessions/{session_id}/source/raw",
+        "sections": [],
+        "size_bytes": size_bytes,
+    }
+
+
+@app.get("/api/sessions/{session_id}/source/raw")
+def session_source_raw(session_id: str):
+    session = session_or_404(session_id)
+    path = store.get_source_path(session_id, session["filename"])
+    if path is None:
+        raise HTTPException(404, "Source file preview unavailable")
+    media_type, _ = mimetypes.guess_type(path.name)
+    return FileResponse(path, media_type=media_type or "application/octet-stream", headers={"Cache-Control": "private, max-age=3600"})
+
+
 @app.delete("/api/sessions/{session_id}")
 def delete_session(session_id: str):
     lock = session_lock(session_id)
@@ -371,6 +522,7 @@ def delete_session(session_id: str):
             from openai import NotFoundError
             if not isinstance(exc, NotFoundError):
                 raise upstream_error(exc) from exc
+        store.delete_source(session_id)
         with store.connect() as db:
             db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
         return {"deleted": True}

@@ -192,3 +192,96 @@ it("creates a chapter outline after upload without generating an animation", asy
   expect(fetch.mock.calls.filter(([url]) => url.endsWith("/chapters/stream"))).toHaveLength(1);
   expect(fetch.mock.calls.filter(([url]) => url.endsWith("/generate/stream"))).toHaveLength(0);
 });
+
+it("renders the Living Canvas narrator rig, citations, and cross-chapter toggle", async () => {
+  const richSession = {
+    id: "rich",
+    filename: "spec.md",
+    style: "diagram",
+    status: "ready",
+    turns: [{
+      question: null,
+      title: "Architecture",
+      usage: { input_tokens: 120000, cached_tokens: 108000, output_tokens: 900, reasoning_tokens: 400 },
+      connections: [{ from_label: "Ingest", to_label: "Render", relation: "feeds timeline" }],
+      scenes: [{
+        narration: "How ingestion feeds rendering.",
+        html,
+        duration: 12,
+        citations: [{ label: "Ingest Spec", excerpt: "Parse sections.", location: "L1-L10" }],
+      }],
+    }],
+  };
+  vi.stubGlobal("Audio", class {
+    play() { return Promise.resolve(); }
+    pause() {}
+    removeAttribute() {}
+  });
+  vi.stubGlobal("fetch", vi.fn(async (url) => ({
+    ok: true,
+    json: async () => url === "/api/skills"
+      ? [{ id: "diagram", label: "Diagram" }]
+      : url.endsWith("/source")
+        ? { available: true, kind: "text", filename: "spec.md", size_bytes: 512, sections: [{ index: 0, title: "Ingest Spec", start_line: 1, end_line: 10, preview: "Parse sections." }] }
+        : [richSession],
+  })));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /spec\.md/ }));
+  expect(await screen.findByText(/120\.0K tokens • 90% cached/)).toBeTruthy();
+  expect(document.getElementById("narrator-rig")).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: "Show cross-chapter connections" }));
+  expect(document.getElementById("cross-chapter-overlay")).toBeTruthy();
+});
+
+it("ingests a GitHub repository URL with search query", async () => {
+  const uploaded = { id: "gh1", filename: "owner-repo.md", status: "processing", turns: [], chapters: null };
+  const outlined = { ...uploaded, status: "ready", chapters: [{ title: "Architecture", scope: "Core" }] };
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+    if (url.endsWith("/chapters/stream")) return streamResponse(outlined);
+    if (url === "/api/skills") return { ok: true, json: async () => [{ id: "graph", label: "Graph" }] };
+    if (url.startsWith("/api/sessions/ingest-url")) return { ok: true, json: async () => uploaded };
+    return { ok: true, json: async () => [] };
+  }));
+  render(<App />);
+  await screen.findByRole("option", { name: "Graph" });
+  fireEvent.click(screen.getByRole("button", { name: "GitHub Repo / Blog URL" }));
+  fireEvent.change(screen.getByLabelText("GitHub repository or article URL"), {
+    target: { value: "https://github.com/owner/repo" },
+  });
+  fireEvent.change(screen.getByLabelText("Repository search / topic filter (optional)"), {
+    target: { value: "routing" },
+  });
+  fireEvent.change(screen.getByLabelText("Animation skill"), { target: { value: "graph" } });
+  fireEvent.submit(screen.getByRole("button", { name: "Create explainer" }).closest("form"));
+  await screen.findByRole("button", { name: /1\. Architecture/ });
+  const ingestCall = fetch.mock.calls.find(([url]) => url.startsWith("/api/sessions/ingest-url"));
+  expect(JSON.parse(ingestCall[1].body)).toMatchObject({
+    url: "https://github.com/owner/repo",
+    style: "graph",
+    search_query: "routing",
+  });
+});
+
+it("sends fast: true when Turbo Graph mode is enabled", async () => {
+  const outlined = { id: "book", filename: "book.txt", status: "ready", turns: [], chapters: [
+    { title: "One", scope: "Start" },
+  ] };
+  const generated = { ...outlined, turns: [{ ...initial.turns[0], chapter_index: 0 }] };
+  vi.stubGlobal("Audio", class {
+    play() { return Promise.resolve(); }
+    pause() {}
+    removeAttribute() {}
+  });
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (url.endsWith("/generate/stream")) return streamResponse(generated);
+    if (url === "/api/skills") return { ok: true, json: async () => [] };
+    return { ok: true, json: async () => [outlined] };
+  }));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /book\.txt/ }));
+  fireEvent.click(screen.getByRole("button", { name: /Turbo Graph/ }));
+  fireEvent.click(screen.getByRole("button", { name: /1\. One/ }));
+  await screen.findByTitle("Chapter explainer animation");
+  const genCall = fetch.mock.calls.find(([url]) => url.endsWith("/generate/stream"));
+  expect(JSON.parse(genCall[1].body)).toEqual({ chapter_index: 0, fast: true });
+});

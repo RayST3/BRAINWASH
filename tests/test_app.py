@@ -538,3 +538,67 @@ def test_scene_narration_and_failure(api, monkeypatch):
 
     monkeypatch.setattr(narration, "synthesize", fail)
     assert client.get(f"/api/sessions/{sid}/turns/0/scenes/0/audio").status_code == 503
+
+
+def test_source_preview_and_cleanup(api):
+    client, _ = api
+    content = b"# Overview\nFirst paragraph of facts.\n\n# Conclusion\nFinal takeaway."
+    res = create_session(client, name="notes.md", content=content, style="vector")
+    assert res.status_code == 201
+    sid = res.json()["id"]
+
+    source = client.get(f"/api/sessions/{sid}/source").json()
+    assert source["available"] is True
+    assert source["kind"] == "text"
+    assert len(source["sections"]) >= 1
+    assert store.get_source_path(sid, "notes.md") is not None
+
+    assert client.delete(f"/api/sessions/{sid}").status_code == 200
+    assert store.get_source_path(sid, "notes.md") is None
+
+
+def test_ingest_url_endpoint_and_ssrf_guard(api, monkeypatch):
+    client, fake = api
+    bad = client.post("/api/sessions/ingest-url", json={
+        "url": "http://127.0.0.1:8000/secret",
+        "style": "graph",
+    })
+    assert bad.status_code == 400
+
+    monkeypatch.setattr(main.ingest, "ingest_url", lambda url, q="": ("owner-repo.md", b"# Repo\nOverview\n"))
+    ok = client.post("/api/sessions/ingest-url?defer_processing=true", json={
+        "url": "https://github.com/owner/repo",
+        "style": "graph",
+        "search_query": "routing",
+    })
+    assert ok.status_code == 201
+    data = ok.json()
+    assert data["filename"] == "owner-repo.md"
+    assert data["status"] == "processing"
+    assert fake.files.uploads[-1]["file"][0] == "owner-repo.md"
+
+
+def test_fast_scene_graph_generation_compiles_to_html(api):
+    client, fake = api
+    sid = create_session(client, style="kurzgesagt").json()["id"]
+    fake.responses.result = {
+        "title": "Fast Routing",
+        "scenes": [{
+            "headline": "Soft-Gated Routing",
+            "narration": "Each expert weights sentiment signals.",
+            "duration": 12,
+            "visual_type": "flow",
+            "nodes": [
+                {"id": "n1", "label": "Inputs", "detail": "News & cap weights"},
+                {"id": "n2", "label": "Router", "detail": "Soft gate softmax"},
+            ],
+            "links": [{"from_id": "n1", "to_id": "n2", "label": "weights"}],
+            "highlight": "y = sum(g_i * E_i(x))",
+        }],
+    }
+    res = client.post(f"/api/sessions/{sid}/generate", json={"fast": True})
+    assert res.status_code == 200
+    scene = res.json()["turns"][0]["scenes"][0]
+    assert "window.renderAt" in scene["html"]
+    assert "Soft-Gated Routing" in scene["html"]
+    assert fake.responses.calls[0]["text"]["format"]["name"] == "scene_graph"
