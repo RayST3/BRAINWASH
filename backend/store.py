@@ -1,0 +1,37 @@
+import json
+import os
+import sqlite3
+from pathlib import Path
+
+
+def database_path() -> Path:
+    return Path(os.environ.get("SAVANT_DB_PATH", "data/sessions.sqlite3"))
+
+
+def connect() -> sqlite3.Connection:
+    path = database_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    db = sqlite3.connect(path, timeout=30)
+    db.row_factory = sqlite3.Row
+    return db
+
+
+def initialize() -> None:
+    with connect() as db:
+        db.execute("""CREATE TABLE IF NOT EXISTS sessions (
+            id TEXT PRIMARY KEY, filename TEXT NOT NULL, file_id TEXT NOT NULL,
+            is_image INTEGER NOT NULL, style TEXT NOT NULL, response_id TEXT,
+            turns TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'ready',
+            created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+
+
+def get_session(session_id: str) -> dict | None:
+    with connect() as db:
+        row = db.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone()
+    if row is None:
+        return None
+    result = dict(row)
+    result["turns"] = json.loads(result["turns"])
+    result["is_image"] = bool(result["is_image"])
+    return result

@@ -1,0 +1,187 @@
+import json
+import logging
+import threading
+import uuid
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel, Field
+from starlette.middleware.trustedhost import TrustedHostMiddleware
+
+from . import savant, store
+
+logger = logging.getLogger(__name__)
+DOCUMENTS = {".pdf", ".doc", ".docx", ".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml"}
+IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
+locks: dict[str, threading.Lock] = {}
+locks_guard = threading.Lock()
+
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    store.initialize()
+    yield
+
+
+app = FastAPI(title="Savant Document SVG", lifespan=lifespan)
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+
+
+@app.middleware("http")
+async def check_origin(request: Request, call_next):
+    origin = request.headers.get("origin")
+    if origin and origin not in {
+        "http://localhost:8000", "http://127.0.0.1:8000",
+        "http://localhost:5173", "http://127.0.0.1:5173",
+    }:
+        from fastapi.responses import JSONResponse
+        return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
+    return await call_next(request)
+
+
+def session_lock(session_id: str) -> threading.Lock:
+    with locks_guard:
+        return locks.setdefault(session_id, threading.Lock())
+
+
+def session_or_404(session_id: str) -> dict:
+    session = store.get_session(session_id)
+    if session is None:
+        raise HTTPException(404, "Session not found")
+    return session
+
+
+def public_session(session: dict) -> dict:
+    return {key: value for key, value in session.items() if key not in {"file_id", "response_id"}}
+
+
+def upstream_error(exc: Exception) -> HTTPException:
+    logger.exception("Savant request failed")
+    return HTTPException(502, f"Savant request failed: {exc}")
+
+
+@app.get("/api/sessions")
+def list_sessions():
+    with store.connect() as db:
+        ids = [row["id"] for row in db.execute("SELECT id FROM sessions ORDER BY created_at DESC, rowid DESC")]
+    return [public_session(session) for sid in ids if (session := store.get_session(sid)) is not None]
+
+
+@app.get("/api/sessions/{session_id}")
+def get_session(session_id: str):
+    return public_session(session_or_404(session_id))
+
+
+@app.post("/api/sessions", status_code=201)
+def create_session(file: UploadFile = File(...), style: str = Form(...)):
+    if style not in savant.STYLES:
+        raise HTTPException(400, "Unknown visual style")
+    filename = Path((file.filename or "").replace("\\", "/")).name
+    extension = Path(filename).suffix.lower()
+    if extension not in DOCUMENTS | IMAGES:
+        raise HTTPException(400, "Unsupported file type")
+    is_image = extension in IMAGES
+    limit = (10 if is_image else 50) * 1024 * 1024
+    file.file.seek(0, 2)
+    size = file.file.tell()
+    file.file.seek(0)
+    if size == 0 or size > limit:
+        raise HTTPException(413, f"File must be nonempty and at most {limit // (1024 * 1024)} MiB")
+    session_id = str(uuid.uuid4())
+    try:
+        api = savant.client()
+        uploaded = api.files.create(file=(filename, file.file, "application/octet-stream"), purpose="assistants")
+    except Exception as exc:
+        raise upstream_error(exc) from exc
+    try:
+        with store.connect() as db:
+            db.execute(
+                "INSERT INTO sessions (id, filename, file_id, is_image, style, status) VALUES (?, ?, ?, ?, ?, 'processing')",
+                (session_id, filename, uploaded.id, is_image, style),
+            )
+    except Exception as exc:
+        try:
+            api.files.delete(uploaded.id)
+        except Exception:
+            logger.exception("Could not clean up Savant file %s after database failure", uploaded.id)
+        raise HTTPException(500, "Could not save session; check server logs for cleanup status") from exc
+    try:
+        savant.wait_for_file(api, uploaded.id)
+        with store.connect() as db:
+            db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
+    except Exception as exc:
+        logger.exception("File processing failed for session %s", session_id)
+        raise HTTPException(502, f"File processing failed for session {session_id}; retry or delete it: {exc}") from exc
+    return public_session(session_or_404(session_id))
+
+
+class GenerateRequest(BaseModel):
+    question: str | None = Field(default=None, max_length=4000)
+
+
+@app.post("/api/sessions/{session_id}/generate")
+def generate(session_id: str, payload: GenerateRequest):
+    lock = session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, "Another operation is in progress for this session")
+    try:
+        session = session_or_404(session_id)
+        if session["status"] == "deleting":
+            raise HTTPException(409, "Session deletion is pending; retry deletion")
+        question = payload.question.strip() if payload.question else None
+        if session["response_id"] is None and question:
+            raise HTTPException(400, "Generate the original explainer before asking questions")
+        if session["response_id"] is not None and not question:
+            raise HTTPException(400, "A question is required")
+        try:
+            api = savant.client()
+            if session["status"] == "processing":
+                savant.wait_for_file(api, session["file_id"])
+                with store.connect() as db:
+                    db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
+            response_id, result = savant.generate(api, session, question)
+        except Exception as exc:
+            raise upstream_error(exc) from exc
+        session["turns"].append({"question": question, **result})
+        with store.connect() as db:
+            db.execute("UPDATE sessions SET response_id = ?, turns = ? WHERE id = ?",
+                       (response_id, json.dumps(session["turns"]), session_id))
+        return public_session(session_or_404(session_id))
+    finally:
+        lock.release()
+
+
+@app.delete("/api/sessions/{session_id}")
+def delete_session(session_id: str):
+    lock = session_lock(session_id)
+    if not lock.acquire(blocking=False):
+        raise HTTPException(409, "Another operation is in progress for this session")
+    try:
+        session = session_or_404(session_id)
+        with store.connect() as db:
+            db.execute("UPDATE sessions SET status = 'deleting' WHERE id = ?", (session_id,))
+        try:
+            deleted = savant.client().files.delete(session["file_id"])
+            if not deleted.deleted:
+                raise RuntimeError("Savant did not confirm file deletion")
+        except Exception as exc:
+            from openai import NotFoundError
+            if not isinstance(exc, NotFoundError):
+                raise upstream_error(exc) from exc
+        with store.connect() as db:
+            db.execute("DELETE FROM sessions WHERE id = ?", (session_id,))
+        return {"deleted": True}
+    finally:
+        lock.release()
+
+
+dist = Path(__file__).resolve().parent.parent / "frontend" / "dist"
+if dist.exists():
+    app.mount("/assets", StaticFiles(directory=dist / "assets"), name="assets")
+
+    @app.get("/")
+    def frontend():
+        return FileResponse(dist / "index.html")
