@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import Player from "./Player.jsx";
 
 async function request(path, options) {
@@ -12,16 +12,23 @@ export default function App() {
   const [sessions, setSessions] = useState([]);
   const [session, setSession] = useState(null);
   const [file, setFile] = useState(null);
-  const [style, setStyle] = useState("vector");
+  const [skills, setSkills] = useState([]);
+  const [style, setStyle] = useState("");
+  const [initialPrompt, setInitialPrompt] = useState("");
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [mainPlaying, setMainPlaying] = useState(false);
   const [answerPlaying, setAnswerPlaying] = useState(false);
   const [answerIndex, setAnswerIndex] = useState(null);
+  const mainPlayer = useRef(null);
+  const answerPlayer = useRef(null);
   const refresh = useCallback(async () => setSessions(await request("/api/sessions")), []);
 
-  useEffect(() => { refresh().catch((err) => setError(err.message)); }, [refresh]);
+  useEffect(() => {
+    refresh().catch((err) => setError(err.message));
+    request("/api/skills").then(setSkills).catch((err) => setError(`Could not load animation skills: ${err.message}`));
+  }, [refresh]);
 
   async function run(action) {
     setBusy(true);
@@ -48,6 +55,7 @@ export default function App() {
       const data = new FormData();
       data.append("file", file);
       data.append("style", style);
+      data.append("initial_prompt", initialPrompt);
       const created = await request("/api/sessions", { method: "POST", body: data });
       selectSession(created);
       await refresh();
@@ -74,12 +82,13 @@ export default function App() {
   async function ask(event) {
     event.preventDefault();
     if (!question.trim()) return;
+    const position = (answerIndex === null ? mainPlayer : answerPlayer).current?.pause();
     setMainPlaying(false);
     setAnswerPlaying(false);
     await run(async () => {
       const updated = await request(`/api/sessions/${session.id}/generate`, {
         method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: question.trim() }),
+        body: JSON.stringify({ question: question.trim(), ...(position && { turn_index: answerIndex ?? 0, ...position }) }),
       });
       setSession(updated);
       setQuestion("");
@@ -111,8 +120,9 @@ export default function App() {
           <form onSubmit={create} className="card">
             <h2>New explainer</h2>
             <label>Document or image<input required type="file" accept=".pdf,.doc,.docx,.txt,.md,.csv,.tsv,.json,.jsonl,.xml,.png,.jpg,.jpeg,.webp" onChange={(event) => setFile(event.target.files[0])} /></label>
-            <label>Visual style<select value={style} onChange={(event) => setStyle(event.target.value)}><option value="vector">Colorful vector</option><option value="minimal">Minimal lines</option><option value="diagram">Diagram</option></select></label>
-            <button disabled={busy || !file}>Create explainer</button>
+            <label>Animation skill<select value={style} onChange={(event) => setStyle(event.target.value)}><option value="">Select a skill</option>{skills.map((skill) => <option key={skill.id} value={skill.id}>{skill.label}</option>)}</select></label>
+            <label>Additional instructions (optional)<textarea value={initialPrompt} onChange={(event) => setInitialPrompt(event.target.value)} maxLength={4000} placeholder="What should the explainer focus on?" /></label>
+            <button disabled={busy || !file || !style}>Create explainer</button>
             <p className="hint">Documents up to 50 MiB; images up to 10 MiB. Files are sent to Savant.</p>
           </form>
           <div className="card"><h2>Saved sessions</h2>
@@ -127,9 +137,9 @@ export default function App() {
             {session.status === "deleting" && <div className="error">Remote deletion is pending. Select Delete session to retry.</div>}
             {!mainTurn && session.status !== "deleting" && <div className="card"><p>No explainer has been generated yet.</p><button disabled={busy} onClick={generateInitial}>Generate explainer</button></div>}
             {mainTurn && <>
-              <div hidden={answerIndex !== null}><Player key={`${session.id}-main`} turn={mainTurn} playing={mainPlaying} setPlaying={setMainPlaying} label="Main explainer" /></div>
-              {answerIndex !== null && <><Player key={`${session.id}-answer-${answerIndex}`} turn={session.turns[answerIndex]} playing={answerPlaying} setPlaying={setAnswerPlaying} label="Animated answer" /><button className="secondary return" onClick={() => { setAnswerPlaying(false); setAnswerIndex(null); }}>Return to explainer</button></>}
-              <form className="card question" onSubmit={ask}><label htmlFor="question">Ask about this document</label><div><input id="question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to understand?" maxLength={4000} /><button disabled={busy || !question.trim() || session.status === "deleting"}>Ask Savant</button></div><p className="hint">Asking pauses the current explanation. Narration restarts at the current scene when resumed.</p></form>
+              <div hidden={answerIndex !== null}><Player ref={mainPlayer} key={`${session.id}-main`} sessionId={session.id} turnIndex={0} turn={mainTurn} playing={mainPlaying} setPlaying={setMainPlaying} label="Main explainer" /></div>
+              {answerIndex !== null && <><Player ref={answerPlayer} key={`${session.id}-answer-${answerIndex}`} sessionId={session.id} turnIndex={answerIndex} turn={session.turns[answerIndex]} playing={answerPlaying} setPlaying={setAnswerPlaying} label="Animated answer" /><button className="secondary return" onClick={() => { setAnswerPlaying(false); setAnswerIndex(null); }}>Return to explainer</button></>}
+              <form className="card question" onSubmit={ask}><label htmlFor="question">Ask about this document</label><div><input id="question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to understand?" maxLength={4000} /><button disabled={busy || !question.trim() || session.status === "deleting"}>Ask Savant</button></div><p className="hint">Asking pauses the current explanation and narration.</p></form>
               {session.turns.length > 1 && <div className="card history"><h2>Questions</h2>{session.turns.slice(1).map((turn, i) => <button key={i} disabled={busy} className="session" onClick={() => { setMainPlaying(false); setAnswerPlaying(false); setAnswerIndex(i + 1); }}>{turn.question}</button>)}</div>}
             </>}
           </div>}

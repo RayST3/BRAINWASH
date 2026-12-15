@@ -6,18 +6,25 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse
+from fastapi.responses import FileResponse, Response
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import savant, store
+from . import narration, savant, store
 
 logger = logging.getLogger(__name__)
+ROOT = Path(__file__).resolve().parent.parent
 DOCUMENTS = {".pdf", ".doc", ".docx", ".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml"}
 IMAGES = {".png", ".jpg", ".jpeg", ".webp"}
 locks: dict[str, threading.Lock] = {}
 locks_guard = threading.Lock()
+ANIMATION_ASSETS = {
+    "gsap.min.js": ROOT / "frontend" / "node_modules" / "gsap" / "dist" / "gsap.min.js",
+    "three.min.js": ROOT / "frontend" / "node_modules" / "three" / "build" / "three.min.js",
+    **{path.name: path for path in (ROOT / "skills" / "kit" / "fonts").glob("*.woff2")},
+    **{path.name: path for path in (ROOT / "skills" / "stick-figure" / "engine" / "template" / "web" / "fonts").glob("*.ttf")},
+}
 
 
 @asynccontextmanager
@@ -33,13 +40,23 @@ app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1
 @app.middleware("http")
 async def check_origin(request: Request, call_next):
     origin = request.headers.get("origin")
-    if origin and origin not in {
+    if origin and not (origin == "null" and request.url.path.startswith("/api/animation-assets/")) and origin not in {
         "http://localhost:8000", "http://127.0.0.1:8000",
         "http://localhost:5173", "http://127.0.0.1:5173",
     }:
         from fastapi.responses import JSONResponse
         return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
     return await call_next(request)
+
+
+@app.get("/api/animation-assets/{filename}")
+def animation_asset(filename: str):
+    path = ANIMATION_ASSETS.get(filename)
+    if path is None:
+        raise HTTPException(404, "Animation asset not found")
+    if not path.is_file():
+        raise HTTPException(503, "Animation asset unavailable; install the frontend dependencies")
+    return FileResponse(path, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400"})
 
 
 def session_lock(session_id: str) -> threading.Lock:
@@ -70,14 +87,45 @@ def list_sessions():
     return [public_session(session) for sid in ids if (session := store.get_session(sid)) is not None]
 
 
+@app.get("/api/skills")
+def list_skills():
+    return [
+        {"id": name, "label": " ".join(
+            part.upper() if part in {"ps2", "3d"} else part.capitalize()
+            for part in name.split("-")
+        )}
+        for name in savant.available_skills()
+    ]
+
+
 @app.get("/api/sessions/{session_id}")
 def get_session(session_id: str):
     return public_session(session_or_404(session_id))
 
 
+@app.get("/api/sessions/{session_id}/turns/{turn_index}/scenes/{scene_index}/audio")
+def scene_audio(session_id: str, turn_index: int, scene_index: int):
+    session = session_or_404(session_id)
+    if turn_index < 0 or turn_index >= len(session["turns"]):
+        raise HTTPException(404, "Turn not found")
+    scenes = session["turns"][turn_index]["scenes"]
+    if scene_index < 0 or scene_index >= len(scenes):
+        raise HTTPException(404, "Scene not found")
+    try:
+        audio = narration.synthesize(scenes[scene_index]["narration"])
+    except Exception as exc:
+        logger.exception("Kokoro narration failed")
+        raise HTTPException(503, "Kokoro narration failed; check the server logs and model setup") from exc
+    return Response(content=audio, media_type="audio/wav", headers={"Cache-Control": "no-store"})
+
+
 @app.post("/api/sessions", status_code=201)
-def create_session(file: UploadFile = File(...), style: str = Form(...)):
-    if style not in savant.STYLES:
+def create_session(
+    file: UploadFile = File(...),
+    style: str = Form(...),
+    initial_prompt: str = Form(default="", max_length=4000),
+):
+    if style not in savant.STYLES and style not in savant.available_skills():
         raise HTTPException(400, "Unknown visual style")
     filename = Path((file.filename or "").replace("\\", "/")).name
     extension = Path(filename).suffix.lower()
@@ -99,8 +147,8 @@ def create_session(file: UploadFile = File(...), style: str = Form(...)):
     try:
         with store.connect() as db:
             db.execute(
-                "INSERT INTO sessions (id, filename, file_id, is_image, style, status) VALUES (?, ?, ?, ?, ?, 'processing')",
-                (session_id, filename, uploaded.id, is_image, style),
+                "INSERT INTO sessions (id, filename, file_id, is_image, style, initial_prompt, status) VALUES (?, ?, ?, ?, ?, ?, 'processing')",
+                (session_id, filename, uploaded.id, is_image, style, initial_prompt.strip()),
             )
     except Exception as exc:
         try:
@@ -120,6 +168,9 @@ def create_session(file: UploadFile = File(...), style: str = Form(...)):
 
 class GenerateRequest(BaseModel):
     question: str | None = Field(default=None, max_length=4000)
+    turn_index: int = Field(default=0, ge=0)
+    scene_index: int | None = Field(default=None, ge=0)
+    scene_time: float | None = Field(default=None, ge=0, le=120)
 
 
 @app.post("/api/sessions/{session_id}/generate")
@@ -136,13 +187,28 @@ def generate(session_id: str, payload: GenerateRequest):
             raise HTTPException(400, "Generate the original explainer before asking questions")
         if session["response_id"] is not None and not question:
             raise HTTPException(400, "A question is required")
+        if (payload.scene_index is None) != (payload.scene_time is None):
+            raise HTTPException(400, "Scene index and time must be supplied together")
+        if payload.scene_index is not None:
+            if not question or payload.turn_index >= len(session["turns"]):
+                raise HTTPException(400, "Invalid playback position")
+            scenes = session["turns"][payload.turn_index]["scenes"]
+            if payload.scene_index >= len(scenes):
+                raise HTTPException(400, "Invalid playback position")
+            duration = scenes[payload.scene_index].get("duration")
+            if duration is not None and payload.scene_time > duration:
+                raise HTTPException(400, "Playback time exceeds scene duration")
+        elif payload.turn_index:
+            raise HTTPException(400, "Playback position is required with a turn index")
         try:
             api = savant.client()
             if session["status"] == "processing":
                 savant.wait_for_file(api, session["file_id"])
                 with store.connect() as db:
                     db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
-            response_id, result = savant.generate(api, session, question)
+            response_id, result = savant.generate(
+                api, session, question, payload.scene_index, payload.scene_time, payload.turn_index
+            )
         except Exception as exc:
             raise upstream_error(exc) from exc
         session["turns"].append({"question": question, **result})

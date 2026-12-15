@@ -22,8 +22,12 @@ def initialize() -> None:
             id TEXT PRIMARY KEY, filename TEXT NOT NULL, file_id TEXT NOT NULL,
             is_image INTEGER NOT NULL, style TEXT NOT NULL, response_id TEXT,
             turns TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'ready',
+            initial_prompt TEXT NOT NULL DEFAULT '',
             created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
         )""")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(sessions)")}
+        if "initial_prompt" not in columns:
+            db.execute("ALTER TABLE sessions ADD COLUMN initial_prompt TEXT NOT NULL DEFAULT ''")
 
 
 def get_session(session_id: str) -> dict | None:
