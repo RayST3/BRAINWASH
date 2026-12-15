@@ -74,7 +74,9 @@ def session_or_404(session_id: str) -> dict:
 
 
 def public_session(session: dict) -> dict:
-    return {key: value for key, value in session.items() if key not in {"file_id", "response_id"}}
+    public = {key: value for key, value in session.items() if key not in {"file_id", "response_id", "outline_response_id"}}
+    public["turns"] = [{key: value for key, value in turn.items() if key != "_response_id"} for turn in session["turns"]]
+    return public
 
 
 def upstream_error(exc: Exception) -> HTTPException:
@@ -173,6 +175,7 @@ def create_session(
 
 class GenerateRequest(BaseModel):
     question: str | None = Field(default=None, max_length=4000)
+    chapter_index: int | None = Field(default=None, ge=0)
     turn_index: int = Field(default=0, ge=0)
     scene_index: int | None = Field(default=None, ge=0)
     scene_time: float | None = Field(default=None, ge=0, le=120)
@@ -182,10 +185,19 @@ def generation_question(session: dict, payload: GenerateRequest) -> str | None:
     if session["status"] == "deleting":
         raise HTTPException(409, "Session deletion is pending; retry deletion")
     question = payload.question.strip() if payload.question else None
+    if payload.chapter_index is not None:
+        if question or session["chapters"] is None or payload.chapter_index >= len(session["chapters"]):
+            raise HTTPException(400, "Invalid chapter request")
+        if any(turn.get("chapter_index") == payload.chapter_index and turn["question"] is None for turn in session["turns"]):
+            raise HTTPException(409, "This chapter has already been generated")
+    elif session["chapters"] is not None and not question:
+        raise HTTPException(400, "Select a chapter to generate")
     if session["response_id"] is None and question:
         raise HTTPException(400, "Generate the original explainer before asking questions")
-    if session["response_id"] is not None and not question:
+    if session["response_id"] is not None and not question and payload.chapter_index is None:
         raise HTTPException(400, "A question is required")
+    if question and not session["turns"]:
+        raise HTTPException(400, "Generate a chapter before asking questions")
     if (payload.scene_index is None) != (payload.scene_time is None):
         raise HTTPException(400, "Scene index and time must be supplied together")
     if payload.scene_index is not None:
@@ -202,8 +214,12 @@ def generation_question(session: dict, payload: GenerateRequest) -> str | None:
     return question
 
 
-def save_generation(session: dict, question: str | None, response_id: str, result: dict) -> dict:
-    session["turns"].append({"question": question, **result})
+def save_generation(session: dict, question: str | None, response_id: str, result: dict, chapter_index: int | None = None) -> dict:
+    turn = {"question": question, **result}
+    if chapter_index is not None:
+        turn["chapter_index"] = chapter_index
+        turn["_response_id"] = response_id
+    session["turns"].append(turn)
     with store.connect() as db:
         db.execute("UPDATE sessions SET response_id = ?, turns = ? WHERE id = ?",
                    (response_id, json.dumps(session["turns"]), session["id"]))
@@ -225,17 +241,28 @@ def generate(session_id: str, payload: GenerateRequest):
                 with store.connect() as db:
                     db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
             response_id, result = savant.generate(
-                api, session, question, payload.scene_index, payload.scene_time, payload.turn_index
+                api, session, question, payload.scene_index, payload.scene_time, payload.turn_index,
+                **({"chapter_index": payload.chapter_index} if payload.chapter_index is not None else {}),
             )
         except Exception as exc:
             raise upstream_error(exc) from exc
-        return save_generation(session, question, response_id, result)
+        chapter_index = payload.chapter_index if not question else session["turns"][payload.turn_index].get("chapter_index")
+        return save_generation(session, question, response_id, result, chapter_index)
     finally:
         lock.release()
 
 
 @app.post("/api/sessions/{session_id}/generate/stream")
 async def generate_stream(session_id: str, payload: GenerateRequest):
+    return stream_operation(session_id, payload, outline=False)
+
+
+@app.post("/api/sessions/{session_id}/chapters/stream")
+async def chapters_stream(session_id: str):
+    return stream_operation(session_id, GenerateRequest(), outline=True)
+
+
+def stream_operation(session_id: str, payload: GenerateRequest, outline: bool):
     lock = session_lock(session_id)
 
     async def events():
@@ -244,7 +271,14 @@ async def generate_stream(session_id: str, payload: GenerateRequest):
             return
         try:
             session = session_or_404(session_id)
-            question = generation_question(session, payload)
+            if outline:
+                if session["status"] == "deleting":
+                    raise HTTPException(409, "Session deletion is pending; retry deletion")
+                if session["chapters"] is not None or session["response_id"] is not None:
+                    raise HTTPException(409, "This session already has an outline or explanation")
+                question = None
+            else:
+                question = generation_question(session, payload)
         except HTTPException as exc:
             lock.release()
             yield f"data: {json.dumps({'type': 'error', 'message': exc.detail})}\n\n"
@@ -266,12 +300,24 @@ async def generate_stream(session_id: str, payload: GenerateRequest):
                         db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
                     session["status"] = "ready"
                 await queue.put({"type": "status", "stage": "waiting"})
-                async for event in savant.stream_generate(
-                    session, question, payload.scene_index, payload.scene_time, payload.turn_index
-                ):
+                if outline:
+                    provider_stream = savant.stream_chapters(session)
+                else:
+                    provider_stream = savant.stream_generate(
+                        session, question, payload.scene_index, payload.scene_time, payload.turn_index,
+                        **({"chapter_index": payload.chapter_index} if payload.chapter_index is not None else {}),
+                    )
+                async for event in provider_stream:
                     if event["type"] == "result":
                         await queue.put({"type": "status", "stage": "saving"})
-                        saved = save_generation(session, question, event["response_id"], event["result"])
+                        if outline:
+                            with store.connect() as db:
+                                db.execute("UPDATE sessions SET response_id = ?, outline_response_id = ?, chapters = ? WHERE id = ?",
+                                           (event["response_id"], event["response_id"], json.dumps(event["result"]), session_id))
+                            saved = public_session(session_or_404(session_id))
+                        else:
+                            chapter_index = payload.chapter_index if not question else session["turns"][payload.turn_index].get("chapter_index")
+                            saved = save_generation(session, question, event["response_id"], event["result"], chapter_index)
                         await queue.put({"type": "complete", "session": saved})
                     else:
                         await queue.put(event)

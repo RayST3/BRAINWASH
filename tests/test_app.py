@@ -90,6 +90,91 @@ def stream_events(response):
     return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
 
 
+def test_chapter_outline_generation_and_branch_context(api, monkeypatch):
+    client, _ = api
+    sid = create_session(client).json()["id"]
+    chapters = [{"title": "First", "scope": "Opening"}, {"title": "Second", "scope": "Ending"}]
+    requests = []
+
+    async def outline(session):
+        requests.append(savant.chapter_arguments(session))
+        yield {"type": "result", "response_id": "outline", "result": chapters}
+
+    async def generate(session, question, scene_index, scene_time, turn_index, chapter_index=None):
+        requests.append(savant.request_arguments(session, question, scene_index, scene_time, turn_index, chapter_index))
+        yield {"type": "result", "response_id": f"result_{len(requests)}", "result": {
+            "version": 1, "title": "Test", "scenes": [{"narration": "Test", "html": HTML, "duration": 8}],
+        }}
+
+    monkeypatch.setattr(savant, "stream_chapters", outline)
+    monkeypatch.setattr(savant, "stream_generate", generate)
+    planned = stream_events(client.post(f"/api/sessions/{sid}/chapters/stream"))[-1]["session"]
+    assert planned["chapters"] == chapters
+    assert requests[0]["reasoning"] == {"effort": "low"}
+    assert requests[0]["input"][0]["file_id"] == "file_123"
+    assert client.get(f"/api/sessions/{sid}").json()["chapters"] == chapters
+    second = stream_events(client.post(f"/api/sessions/{sid}/generate/stream", json={"chapter_index": 1}))[-1]["session"]
+    assert second["turns"][0]["chapter_index"] == 1
+    assert "_response_id" not in second["turns"][0]
+    assert requests[1]["previous_response_id"] == "outline"
+    assert "Second" in requests[1]["input"] and "Ending" in requests[1]["input"]
+    first = stream_events(client.post(f"/api/sessions/{sid}/generate/stream", json={"chapter_index": 0}))[-1]["session"]
+    assert first["turns"][1]["chapter_index"] == 0
+    assert requests[2]["previous_response_id"] == "outline"
+    answer = stream_events(client.post(f"/api/sessions/{sid}/generate/stream", json={
+        "question": "Why?", "turn_index": 0, "scene_index": 0, "scene_time": 2,
+    }))[-1]["session"]
+    assert answer["turns"][2]["chapter_index"] == 1
+    assert requests[3]["previous_response_id"] == "result_2"
+    assert requests[3]["reasoning"] == {"effort": "low"}
+    assert "chapter 2, Second" in requests[3]["input"]
+    duplicate = stream_events(client.post(f"/api/sessions/{sid}/generate/stream", json={"chapter_index": 1}))
+    assert duplicate[-1]["type"] == "error"
+    assert len(client.get(f"/api/sessions/{sid}").json()["turns"]) == 3
+
+
+def test_chapter_outline_failure_can_be_retried(api, monkeypatch):
+    client, _ = api
+    sid = create_session(client).json()["id"]
+
+    async def broken(_session):
+        yield {"type": "delta", "text": "partial"}
+        raise RuntimeError("outline failed")
+
+    monkeypatch.setattr(savant, "stream_chapters", broken)
+    assert stream_events(client.post(f"/api/sessions/{sid}/chapters/stream"))[-1]["type"] == "error"
+    assert client.get(f"/api/sessions/{sid}").json()["chapters"] is None
+
+    async def fixed(_session):
+        yield {"type": "result", "response_id": "outline", "result": [{"title": "One", "scope": "All"}]}
+
+    monkeypatch.setattr(savant, "stream_chapters", fixed)
+    assert stream_events(client.post(f"/api/sessions/{sid}/chapters/stream"))[-1]["type"] == "complete"
+
+
+def test_chapter_output_must_be_nonempty():
+    with pytest.raises(ValueError):
+        savant.parse_chapters("id", '{"chapters":[]}')
+    assert savant.parse_chapters("id", '{"chapters":[{"title":"One","scope":"Start"}]}')[1][0]["title"] == "One"
+
+
+def test_chapter_migration_preserves_legacy_sessions(monkeypatch, tmp_path):
+    monkeypatch.setenv("SAVANT_DB_PATH", str(tmp_path / "legacy.sqlite3"))
+    with store.connect() as db:
+        db.execute("""CREATE TABLE sessions (
+            id TEXT PRIMARY KEY, filename TEXT NOT NULL, file_id TEXT NOT NULL,
+            is_image INTEGER NOT NULL, style TEXT NOT NULL, response_id TEXT,
+            turns TEXT NOT NULL DEFAULT '[]', status TEXT NOT NULL DEFAULT 'ready',
+            initial_prompt TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
+        )""")
+        db.execute("INSERT INTO sessions (id, filename, file_id, is_image, style, response_id) VALUES ('old', 'a.txt', 'f', 0, 'graph', 'prior')")
+    store.initialize()
+    store.initialize()
+    session = store.get_session("old")
+    assert session["response_id"] == "prior"
+    assert session["chapters"] is None
+
+
 def test_streaming_generation_preserves_context_and_commits(api, monkeypatch):
     client, _ = api
     response = client.post(

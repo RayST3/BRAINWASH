@@ -28,6 +28,10 @@ def initialize() -> None:
         columns = {row["name"] for row in db.execute("PRAGMA table_info(sessions)")}
         if "initial_prompt" not in columns:
             db.execute("ALTER TABLE sessions ADD COLUMN initial_prompt TEXT NOT NULL DEFAULT ''")
+        if "chapters" not in columns:
+            db.execute("ALTER TABLE sessions ADD COLUMN chapters TEXT")
+        if "outline_response_id" not in columns:
+            db.execute("ALTER TABLE sessions ADD COLUMN outline_response_id TEXT")
 
 
 def get_session(session_id: str) -> dict | None:
@@ -37,5 +41,6 @@ def get_session(session_id: str) -> dict | None:
         return None
     result = dict(row)
     result["turns"] = json.loads(result["turns"])
+    result["chapters"] = json.loads(result["chapters"]) if result["chapters"] is not None else None
     result["is_image"] = bool(result["is_image"])
     return result

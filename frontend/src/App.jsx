@@ -22,6 +22,7 @@ export default function App() {
   const [mainPlaying, setMainPlaying] = useState(false);
   const [answerPlaying, setAnswerPlaying] = useState(false);
   const [answerIndex, setAnswerIndex] = useState(null);
+  const [selectedChapter, setSelectedChapter] = useState(null);
   const [generationStatus, setGenerationStatus] = useState("");
   const [liveHtml, setLiveHtml] = useState([]);
   const mainPlayer = useRef(null);
@@ -52,6 +53,7 @@ export default function App() {
     setMainPlaying(false);
     setAnswerPlaying(false);
     setAnswerIndex(null);
+    setSelectedChapter(null);
     setQuestion("");
     setSession(item);
   }
@@ -77,12 +79,13 @@ export default function App() {
     setLiveHtml([]);
   }
 
-  async function streamGeneration(current, payload) {
+  async function streamGeneration(current, payload, outline = false) {
     const parser = new HtmlStreamDecoder();
     let completed = null;
-    setGenerationStatus("Waiting for Savant...");
+    setGenerationStatus(outline ? "Preparing the chapter outline..." : "Waiting for Savant...");
     try {
-      const response = await fetch(`/api/sessions/${current.id}/generate/stream`, {
+      const endpoint = outline ? "chapters" : "generate";
+      const response = await fetch(`/api/sessions/${current.id}/${endpoint}/stream`, {
         method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
       });
       if (!response.ok) {
@@ -93,14 +96,14 @@ export default function App() {
         if (event.type === "status") {
           const stages = {
             processing: "Savant is processing the document...",
-            waiting: "Waiting for Savant...",
+            waiting: outline ? "Waiting for Savant to outline the material..." : "Waiting for Savant...",
             reasoning: "Savant is reasoning...",
-            saving: "Saving the completed explanation...",
+            saving: outline ? "Saving the chapter outline..." : "Saving the completed explanation...",
           };
           if (stages[event.stage]) setGenerationStatus(stages[event.stage]);
         } else if (event.type === "delta") {
-          setGenerationStatus("Savant is generating the explanation...");
-          pendingHtml.current.push(...parser.push(event.text));
+          setGenerationStatus(outline ? "Savant is dividing the material into chapters..." : "Savant is generating the explanation...");
+          if (!outline) pendingHtml.current.push(...parser.push(event.text));
           if (pendingHtml.current.length && pendingFrame.current === null) {
             pendingFrame.current = requestAnimationFrame(flushHtml);
           }
@@ -111,7 +114,7 @@ export default function App() {
         }
       });
       if (!completed) throw new Error("The generation stream ended before completion");
-      setGenerationStatus("Generation complete.");
+      setGenerationStatus(outline ? "Chapter outline complete. Select a chapter to generate its animation." : "Generation complete.");
       return completed;
     } catch (error) {
       let latest;
@@ -120,15 +123,20 @@ export default function App() {
       } catch (reconcileError) {
         throw new Error(`${error.message}. Could not check whether the response was saved: ${reconcileError.message}`);
       }
-      if (latest.turns.length > current.turns.length) {
+      if (outline && latest.chapters && !current.chapters) {
+        setGenerationStatus("Chapter outline complete. Select a chapter to generate its animation.");
+        return latest;
+      }
+      if (!outline && latest.turns.length > current.turns.length) {
         const newTurns = latest.turns.slice(current.turns.length);
-        if (newTurns.length !== 1 || newTurns[0].question !== (payload.question ?? null)) {
+        if (newTurns.length !== 1 || newTurns[0].question !== (payload.question ?? null)
+          || (payload.chapter_index != null && newTurns[0].chapter_index !== payload.chapter_index)) {
           throw new Error("The session changed while checking the result. Refresh before retrying.");
         }
         setGenerationStatus("Generation complete.");
         return latest;
       }
-      setGenerationStatus("Generation stopped. Partial code is shown below.");
+      setGenerationStatus(outline ? "Chapter outlining stopped." : "Generation stopped. Partial code is shown below.");
       throw new Error(`${error.message}. You can retry; another request may incur a charge.`);
     } finally {
       flushHtml();
@@ -148,18 +156,33 @@ export default function App() {
       const created = await request("/api/sessions?defer_processing=true", { method: "POST", body: data });
       selectSession(created);
       await refresh();
-      const generated = await streamGeneration(created, {});
-      setSession(generated);
+      const outlined = await streamGeneration(created, {}, true);
+      setSession(outlined);
       await refresh();
-      setMainPlaying(true);
     });
   }
 
-  async function generateInitial() {
+  async function outlineChapters() {
     resetProgress();
     setGenerationStatus("Waiting for Savant...");
     await run(async () => {
-      const generated = await streamGeneration(session, {});
+      const outlined = await streamGeneration(session, {}, true);
+      setSession(outlined);
+      await refresh();
+    });
+  }
+
+  async function selectChapter(index) {
+    setMainPlaying(false);
+    setAnswerPlaying(false);
+    setAnswerIndex(null);
+    setQuestion("");
+    setSelectedChapter(index);
+    resetProgress();
+    setGenerationStatus("");
+    if (session.turns.some((turn) => turn.question === null && turn.chapter_index === index)) return;
+    await run(async () => {
+      const generated = await streamGeneration(session, { chapter_index: index });
       setSession(generated);
       await refresh();
       setMainPlaying(true);
@@ -176,7 +199,7 @@ export default function App() {
     setGenerationStatus("Waiting for Savant...");
     await run(async () => {
       const updated = await streamGeneration(session, {
-        question: question.trim(), ...(position && { turn_index: answerIndex ?? 0, ...position }),
+        question: question.trim(), ...(position && { turn_index: answerIndex ?? mainTurnIndex, ...position }),
       });
       setSession(updated);
       setQuestion("");
@@ -197,7 +220,10 @@ export default function App() {
     });
   }
 
-  const mainTurn = session?.turns?.[0];
+  const mainTurnIndex = session?.chapters
+    ? session.turns.findIndex((turn) => turn.question === null && turn.chapter_index === selectedChapter)
+    : 0;
+  const mainTurn = session?.turns?.[mainTurnIndex];
   return (
     <main>
       <header><p className="eyebrow">SAVANT DOCUMENT EXPLORER</p><h1>See the story in your documents.</h1>
@@ -223,12 +249,17 @@ export default function App() {
           {session && <div key={session.id}>
             <div className="session-head"><div><p className="eyebrow">CURRENT DOCUMENT</p><h2>{session.filename}</h2></div><button className="danger" onClick={remove} disabled={busy}>Delete session</button></div>
             {session.status === "deleting" && <div className="error">Remote deletion is pending. Select Delete session to retry.</div>}
-            {!mainTurn && session.status !== "deleting" && <div className="card"><p>No explainer has been generated yet.</p><button disabled={busy} onClick={generateInitial}>Generate explainer</button></div>}
+            {!session.chapters && !session.turns.length && session.status !== "deleting" && <div className="card"><p>No chapter outline has been generated yet.</p><button disabled={busy} onClick={outlineChapters}>Create chapter outline</button></div>}
+            {session.chapters && <div className="card chapters"><h2>Chapters</h2>
+              {session.chapters.map((chapter, index) => <button key={index} disabled={busy} className={`session ${selectedChapter === index ? "selected" : ""}`} onClick={() => selectChapter(index)}>
+                {index + 1}. {chapter.title}<small>{session.turns.some((turn) => turn.question === null && turn.chapter_index === index) ? "Ready to play" : "Select to generate"}</small>
+              </button>)}
+            </div>}
             {mainTurn && <>
-              <div hidden={answerIndex !== null}><Player ref={mainPlayer} key={`${session.id}-main`} sessionId={session.id} turnIndex={0} turn={mainTurn} playing={mainPlaying} setPlaying={setMainPlaying} label="Main explainer" /></div>
+              <div hidden={answerIndex !== null}><Player ref={mainPlayer} key={`${session.id}-main-${mainTurnIndex}`} sessionId={session.id} turnIndex={mainTurnIndex} turn={mainTurn} playing={mainPlaying} setPlaying={setMainPlaying} label={session.chapters ? "Chapter explainer" : "Main explainer"} /></div>
               {answerIndex !== null && <><Player ref={answerPlayer} key={`${session.id}-answer-${answerIndex}`} sessionId={session.id} turnIndex={answerIndex} turn={session.turns[answerIndex]} playing={answerPlaying} setPlaying={setAnswerPlaying} label="Animated answer" /><button className="secondary return" onClick={() => { setAnswerPlaying(false); setAnswerIndex(null); }}>Return to explainer</button></>}
               <form className="card question" onSubmit={ask}><label htmlFor="question">Ask about this document</label><div><input id="question" value={question} onChange={(event) => setQuestion(event.target.value)} placeholder="What would you like to understand?" maxLength={4000} /><button disabled={busy || !question.trim() || session.status === "deleting"}>Ask Savant</button></div><p className="hint">Asking pauses the current explanation and narration.</p></form>
-              {session.turns.length > 1 && <div className="card history"><h2>Questions</h2>{session.turns.slice(1).map((turn, i) => <button key={i} disabled={busy} className="session" onClick={() => { setMainPlaying(false); setAnswerPlaying(false); setAnswerIndex(i + 1); }}>{turn.question}</button>)}</div>}
+              {session.turns.some((turn) => turn.question && (session.chapters ? turn.chapter_index === selectedChapter : true)) && <div className="card history"><h2>Questions</h2>{session.turns.map((turn, i) => turn.question && (!session.chapters || turn.chapter_index === selectedChapter) && <button key={i} disabled={busy} className="session" onClick={() => { setMainPlaying(false); setAnswerPlaying(false); setAnswerIndex(i); }}>{turn.question}</button>)}</div>}
             </>}
           </div>}
           {generationStatus && <p role="status" className="status">{generationStatus}</p>}

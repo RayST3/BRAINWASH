@@ -32,9 +32,9 @@ The local service is intended for one user. Keep it bound to loopback; it has no
 
 ## How it works
 
-Upload one PDF, DOC/DOCX, TXT, MD, CSV, TSV, JSON, JSONL, XML, PNG, JPEG or WebP per session. Documents are limited to 50 MiB and images to 10 MiB. Savant also validates the actual file content. Choose a style, optionally add instructions for the initial explainer, and create it. The instructions are saved locally and sent to Savant with the document; follow-ups continue the same conversation. Kokoro narrates each scene locally; captions remain visible. Asking a question pauses the explainer; after the answer, use **Return to explainer** and **Play** to resume. Saved sessions and question history survive backend restarts.
+Upload one PDF, DOC/DOCX, TXT, MD, CSV, TSV, JSON, JSONL, XML, PNG, JPEG or WebP per session. Documents are limited to 50 MiB and images to 10 MiB. Savant also validates the actual file content. Choose a style, optionally add instructions, and create the session. Savant first outlines the material using its existing chapters or logical sections, and you select a chapter to generate its animation on demand. Chapters and their answers are saved locally; selecting a generated chapter plays it without generating it again. Each chapter's generation branches from the outline, and questions branch from the explanation or answer being viewed. Existing sessions remain playable. Kokoro narrates each scene locally; captions remain visible. Asking a question pauses the explainer; after the answer, use **Return to explainer** and **Play** to resume.
 
-The app shows upload, processing and generation stages, and streams each scene's HTML as text while Savant writes it. Completed HTML is passed unchanged to the player. Streaming uses a 600-second provider read timeout; Savant may still need time to begin its response. If the stream fails, partial code remains visible and you can retry, though another request may incur a charge.
+The app shows upload, outlining, processing and generation stages, and streams each scene's HTML as text while Savant writes it. Completed HTML is passed unchanged to the player; chapters are animations, not video files. Savant requests use low reasoning effort and a 600-second streaming read timeout. Savant may still need time to begin its response. If the stream fails, partial code remains visible and you can retry, though another request may incur a charge.
 
 The [animation skills](skills/README.md) appear in the selector. The selected skill and its browser template or engine are sent to Savant alongside the document and on follow-up questions. Savant adapts the reference to create HTML, CSS and JavaScript for each scene. The app provides local fonts, GSAP and Three.js that generated scenes can load. Generated output can vary and may not precisely match a reference.
 
@@ -50,6 +50,6 @@ pnpm --dir frontend test
 pnpm --dir frontend build
 ```
 
-Tests use a fake provider. For an optional live smoke test, configure `SUBQ_API_KEY`, start the app, and upload a small document you own. Generate an explainer, ask a question, reload the page, then delete the session and verify its file is removed from your SubQ account. Live tests transmit your document to SubQ and may incur charges.
+Tests use a fake provider. For an optional live smoke test, configure `SUBQ_API_KEY`, start the app, and upload a small document you own. After the outline appears, select a chapter, ask a question, reload the page, then delete the session and verify its file is removed from your SubQ account. Live tests transmit your document to SubQ and may incur charges.
 
 For a browser check, watch the status and HTML while generating an explainer, then pause it and ask a question. Confirm the answer also streams and the original resumes manually. If a stream fails, check that partial code remains visible before choosing whether to retry.

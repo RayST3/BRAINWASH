@@ -135,3 +135,60 @@ it("shows partial HTML while streaming and keeps it visible after an error", asy
   expect(screen.getByText("<p>partial</p>")).toBeTruthy();
   expect(screen.getByLabelText("Ask about this document").value).toBe("Why?");
 });
+
+it("lists chapters and generates only the selected chapter", async () => {
+  const outlined = { id: "book", filename: "book.txt", status: "ready", turns: [], chapters: [
+    { title: "Beginning", scope: "Start" }, { title: "Ending", scope: "End" },
+  ] };
+  outlined.turns = [{ ...initial.turns[0], chapter_index: 0 }];
+  const generated = { ...outlined, turns: [...outlined.turns, { ...initial.turns[0], chapter_index: 1 }] };
+  const chapterAnswer = { ...generated, turns: [...generated.turns, {
+    question: "Why?", chapter_index: 1, title: "Answer",
+    scenes: [{ narration: "Because.", html, duration: 10 }],
+  }] };
+  vi.stubGlobal("Audio", class {
+    play() { return Promise.resolve(); }
+    pause() {}
+    removeAttribute() {}
+  });
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+    if (url.endsWith("/generate/stream")) return streamResponse(JSON.parse(options.body).question ? chapterAnswer : generated);
+    if (url === "/api/skills") return { ok: true, json: async () => [] };
+    return { ok: true, json: async () => [outlined] };
+  }));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /book.txt/ }));
+  expect(screen.getByRole("button", { name: /1\. Beginning/ })).toBeTruthy();
+  fireEvent.click(screen.getByRole("button", { name: /2\. Ending/ }));
+  await screen.findByTitle("Chapter explainer animation");
+  const calls = fetch.mock.calls.filter(([url]) => url.endsWith("/generate/stream"));
+  expect(calls).toHaveLength(1);
+  expect(JSON.parse(calls[0][1].body)).toEqual({ chapter_index: 1 });
+  expect(screen.getByRole("button", { name: /2\. Ending/ }).textContent).toContain("Ready to play");
+  fireEvent.change(screen.getByLabelText("Ask about this document"), { target: { value: "Why?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask Savant" }));
+  await screen.findByText("Because.");
+  const questionCall = fetch.mock.calls.filter(([url]) => url.endsWith("/generate/stream"))[1];
+  expect(JSON.parse(questionCall[1].body)).toMatchObject({ question: "Why?", turn_index: 1 });
+});
+
+it("creates a chapter outline after upload without generating an animation", async () => {
+  const uploaded = { id: "book", filename: "book.txt", status: "processing", turns: [], chapters: null };
+  const outlined = { ...uploaded, status: "ready", chapters: [{ title: "Opening", scope: "Start" }] };
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => {
+    if (url.endsWith("/chapters/stream")) return streamResponse(outlined);
+    if (url === "/api/skills") return { ok: true, json: async () => [{ id: "graph", label: "Graph" }] };
+    if (options?.method === "POST") return { ok: true, json: async () => uploaded };
+    return { ok: true, json: async () => [] };
+  }));
+  render(<App />);
+  await screen.findByRole("option", { name: "Graph" });
+  fireEvent.change(screen.getByLabelText("Animation skill"), { target: { value: "graph" } });
+  fireEvent.change(screen.getByLabelText("Document or image"), {
+    target: { files: [new File(["book"], "book.txt", { type: "text/plain" })] },
+  });
+  fireEvent.submit(screen.getByRole("button", { name: "Create explainer" }).closest("form"));
+  await screen.findByRole("button", { name: /1\. Opening/ });
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/chapters/stream"))).toHaveLength(1);
+  expect(fetch.mock.calls.filter(([url]) => url.endsWith("/generate/stream"))).toHaveLength(0);
+});
