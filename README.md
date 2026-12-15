@@ -34,6 +34,8 @@ The local service is intended for one user. Keep it bound to loopback; it has no
 
 Upload one PDF, DOC/DOCX, TXT, MD, CSV, TSV, JSON, JSONL, XML, PNG, JPEG or WebP per session. Documents are limited to 50 MiB and images to 10 MiB. Savant also validates the actual file content. Choose a style, optionally add instructions for the initial explainer, and create it. The instructions are saved locally and sent to Savant with the document; follow-ups continue the same conversation. Kokoro narrates each scene locally; captions remain visible. Asking a question pauses the explainer; after the answer, use **Return to explainer** and **Play** to resume. Saved sessions and question history survive backend restarts.
 
+The app shows upload, processing and generation stages, and streams each scene's HTML as text while Savant writes it. Completed HTML is passed unchanged to the player. Streaming uses a 600-second provider read timeout; Savant may still need time to begin its response. If the stream fails, partial code remains visible and you can retry, though another request may incur a charge.
+
 The [animation skills](skills/README.md) appear in the selector. The selected skill and its browser template or engine are sent to Savant alongside the document and on follow-up questions. Savant adapts the reference to create HTML, CSS and JavaScript for each scene. The app provides local fonts, GSAP and Three.js that generated scenes can load. Generated output can vary and may not precisely match a reference.
 
 Generated scenes run unchanged as scripts inside a sandboxed iframe. The sandbox is not a complete security boundary: generated code can make network requests or attempt navigation. Use only with documents you are comfortable sending to Savant and avoid viewing sensitive documents in generated animations. Complex or invalid model output can fail generation or playback; retry if necessary. Savant responses, including reasoning, may take time and incur provider charges. Older SVG sessions remain stored but are not playable in the HTML player.
@@ -49,3 +51,5 @@ pnpm --dir frontend build
 ```
 
 Tests use a fake provider. For an optional live smoke test, configure `SUBQ_API_KEY`, start the app, and upload a small document you own. Generate an explainer, ask a question, reload the page, then delete the session and verify its file is removed from your SubQ account. Live tests transmit your document to SubQ and may incur charges.
+
+For a browser check, watch the status and HTML while generating an explainer, then pause it and ask a question. Confirm the answer also streams and the original resumes manually. If a stream fails, check that partial code remains visible before choosing whether to retry.

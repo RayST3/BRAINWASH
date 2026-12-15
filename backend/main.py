@@ -1,12 +1,14 @@
+import asyncio
 import json
 import logging
 import threading
 import uuid
 from contextlib import asynccontextmanager
+from contextlib import suppress
 from pathlib import Path
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, Response, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -124,6 +126,7 @@ def create_session(
     file: UploadFile = File(...),
     style: str = Form(...),
     initial_prompt: str = Form(default="", max_length=4000),
+    defer_processing: bool = False,
 ):
     if style not in savant.STYLES and style not in savant.available_skills():
         raise HTTPException(400, "Unknown visual style")
@@ -156,6 +159,8 @@ def create_session(
         except Exception:
             logger.exception("Could not clean up Savant file %s after database failure", uploaded.id)
         raise HTTPException(500, "Could not save session; check server logs for cleanup status") from exc
+    if defer_processing:
+        return public_session(session_or_404(session_id))
     try:
         savant.wait_for_file(api, uploaded.id)
         with store.connect() as db:
@@ -173,6 +178,38 @@ class GenerateRequest(BaseModel):
     scene_time: float | None = Field(default=None, ge=0, le=120)
 
 
+def generation_question(session: dict, payload: GenerateRequest) -> str | None:
+    if session["status"] == "deleting":
+        raise HTTPException(409, "Session deletion is pending; retry deletion")
+    question = payload.question.strip() if payload.question else None
+    if session["response_id"] is None and question:
+        raise HTTPException(400, "Generate the original explainer before asking questions")
+    if session["response_id"] is not None and not question:
+        raise HTTPException(400, "A question is required")
+    if (payload.scene_index is None) != (payload.scene_time is None):
+        raise HTTPException(400, "Scene index and time must be supplied together")
+    if payload.scene_index is not None:
+        if not question or payload.turn_index >= len(session["turns"]):
+            raise HTTPException(400, "Invalid playback position")
+        scenes = session["turns"][payload.turn_index]["scenes"]
+        if payload.scene_index >= len(scenes):
+            raise HTTPException(400, "Invalid playback position")
+        duration = scenes[payload.scene_index].get("duration")
+        if duration is not None and payload.scene_time > duration:
+            raise HTTPException(400, "Playback time exceeds scene duration")
+    elif payload.turn_index:
+        raise HTTPException(400, "Playback position is required with a turn index")
+    return question
+
+
+def save_generation(session: dict, question: str | None, response_id: str, result: dict) -> dict:
+    session["turns"].append({"question": question, **result})
+    with store.connect() as db:
+        db.execute("UPDATE sessions SET response_id = ?, turns = ? WHERE id = ?",
+                   (response_id, json.dumps(session["turns"]), session["id"]))
+    return public_session(session_or_404(session["id"]))
+
+
 @app.post("/api/sessions/{session_id}/generate")
 def generate(session_id: str, payload: GenerateRequest):
     lock = session_lock(session_id)
@@ -180,26 +217,7 @@ def generate(session_id: str, payload: GenerateRequest):
         raise HTTPException(409, "Another operation is in progress for this session")
     try:
         session = session_or_404(session_id)
-        if session["status"] == "deleting":
-            raise HTTPException(409, "Session deletion is pending; retry deletion")
-        question = payload.question.strip() if payload.question else None
-        if session["response_id"] is None and question:
-            raise HTTPException(400, "Generate the original explainer before asking questions")
-        if session["response_id"] is not None and not question:
-            raise HTTPException(400, "A question is required")
-        if (payload.scene_index is None) != (payload.scene_time is None):
-            raise HTTPException(400, "Scene index and time must be supplied together")
-        if payload.scene_index is not None:
-            if not question or payload.turn_index >= len(session["turns"]):
-                raise HTTPException(400, "Invalid playback position")
-            scenes = session["turns"][payload.turn_index]["scenes"]
-            if payload.scene_index >= len(scenes):
-                raise HTTPException(400, "Invalid playback position")
-            duration = scenes[payload.scene_index].get("duration")
-            if duration is not None and payload.scene_time > duration:
-                raise HTTPException(400, "Playback time exceeds scene duration")
-        elif payload.turn_index:
-            raise HTTPException(400, "Playback position is required with a turn index")
+        question = generation_question(session, payload)
         try:
             api = savant.client()
             if session["status"] == "processing":
@@ -211,13 +229,83 @@ def generate(session_id: str, payload: GenerateRequest):
             )
         except Exception as exc:
             raise upstream_error(exc) from exc
-        session["turns"].append({"question": question, **result})
-        with store.connect() as db:
-            db.execute("UPDATE sessions SET response_id = ?, turns = ? WHERE id = ?",
-                       (response_id, json.dumps(session["turns"]), session_id))
-        return public_session(session_or_404(session_id))
+        return save_generation(session, question, response_id, result)
     finally:
         lock.release()
+
+
+@app.post("/api/sessions/{session_id}/generate/stream")
+async def generate_stream(session_id: str, payload: GenerateRequest):
+    lock = session_lock(session_id)
+
+    async def events():
+        if not lock.acquire(blocking=False):
+            yield f"data: {json.dumps({'type': 'error', 'message': 'Another operation is in progress for this session'})}\n\n"
+            return
+        try:
+            session = session_or_404(session_id)
+            question = generation_question(session, payload)
+        except HTTPException as exc:
+            lock.release()
+            yield f"data: {json.dumps({'type': 'error', 'message': exc.detail})}\n\n"
+            return
+        except Exception:
+            lock.release()
+            raise
+
+        queue: asyncio.Queue[dict] = asyncio.Queue(maxsize=64)
+        cancelled = threading.Event()
+
+        async def produce():
+            try:
+                if session["status"] == "processing":
+                    await queue.put({"type": "status", "stage": "processing"})
+                    api = savant.client()
+                    await asyncio.to_thread(savant.wait_for_file, api, session["file_id"], cancelled)
+                    with store.connect() as db:
+                        db.execute("UPDATE sessions SET status = 'ready' WHERE id = ?", (session_id,))
+                    session["status"] = "ready"
+                await queue.put({"type": "status", "stage": "waiting"})
+                async for event in savant.stream_generate(
+                    session, question, payload.scene_index, payload.scene_time, payload.turn_index
+                ):
+                    if event["type"] == "result":
+                        await queue.put({"type": "status", "stage": "saving"})
+                        saved = save_generation(session, question, event["response_id"], event["result"])
+                        await queue.put({"type": "complete", "session": saved})
+                    else:
+                        await queue.put(event)
+            except Exception as exc:
+                logger.exception("Savant streaming request failed")
+                await queue.put({"type": "error", "message": f"Savant request failed: {exc}"})
+
+        task = asyncio.create_task(produce())
+        terminal = False
+        try:
+            while True:
+                try:
+                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                except asyncio.TimeoutError:
+                    yield ": keepalive\n\n"
+                    continue
+                terminal = event["type"] in {"complete", "error"}
+                yield f"data: {json.dumps(event, ensure_ascii=True)}\n\n"
+                if terminal:
+                    break
+        finally:
+            cancelled.set()
+            if not terminal:
+                task.cancel()
+            try:
+                with suppress(asyncio.CancelledError):
+                    await task
+            finally:
+                lock.release()
+
+    return StreamingResponse(
+        events(), media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
 
 
 @app.delete("/api/sessions/{session_id}")

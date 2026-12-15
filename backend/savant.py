@@ -3,7 +3,7 @@ import os
 import time
 from pathlib import Path
 
-from openai import OpenAI
+from openai import AsyncOpenAI, OpenAI
 
 STYLES = {
     "minimal": "minimalist line art, restrained colors and clear typography",
@@ -108,21 +108,26 @@ def client() -> OpenAI:
     return OpenAI(api_key=key, base_url=os.environ.get("SUBQ_BASE_URL", "https://api.subq.ai/v1"), timeout=180)
 
 
-def wait_for_file(api: OpenAI, file_id: str) -> None:
+def wait_for_file(api: OpenAI, file_id: str, cancelled=None) -> None:
     for _ in range(60):
+        if cancelled is not None and cancelled.is_set():
+            raise RuntimeError("File processing cancelled")
         uploaded = api.files.retrieve(file_id)
         if uploaded.status == "processed":
             return
         if uploaded.status == "error":
             raise RuntimeError("Savant could not process the uploaded file")
-        time.sleep(1)
+        if cancelled is not None:
+            cancelled.wait(1)
+        else:
+            time.sleep(1)
     raise RuntimeError("Timed out waiting for Savant to process the file")
 
 
-def generate(
-    api: OpenAI, session: dict, question: str | None,
+def request_arguments(
+    session: dict, question: str | None,
     scene_index: int | None = None, scene_time: float | None = None, turn_index: int = 0,
-) -> tuple[str, dict]:
+) -> dict:
     is_first = session["response_id"] is None
     prompt = (
         "Create an introductory animated explainer of the uploaded source."
@@ -148,13 +153,14 @@ def generate(
     }
     if not is_first:
         kwargs["previous_response_id"] = session["response_id"]
-    response = api.responses.create(**kwargs)
-    if response.status != "completed":
-        raise ValueError(f"Savant response was not completed: {response.status}")
-    if not response.output_text:
+    return kwargs
+
+
+def parse_result(response_id: str, output_text: str) -> tuple[str, dict]:
+    if not output_text:
         raise ValueError("Savant returned an empty response or refused the request")
     try:
-        result = json.loads(response.output_text)
+        result = json.loads(output_text)
         if not isinstance(result, dict) or set(result) != {"title", "scenes"}:
             raise ValueError("Unexpected response fields")
         if not isinstance(result["title"], str) or not 1 <= len(result["title"]) <= 200:
@@ -173,4 +179,60 @@ def generate(
                 raise ValueError("Invalid scene duration")
     except (ValueError, TypeError, KeyError) as exc:
         raise ValueError(f"Savant returned invalid scene data: {exc}") from exc
-    return response.id, {"version": 1, **result}
+    return response_id, {"version": 1, **result}
+
+
+def generate(
+    api: OpenAI, session: dict, question: str | None,
+    scene_index: int | None = None, scene_time: float | None = None, turn_index: int = 0,
+) -> tuple[str, dict]:
+    kwargs = request_arguments(session, question, scene_index, scene_time, turn_index)
+    response = api.responses.create(**kwargs)
+    if response.status != "completed":
+        raise ValueError(f"Savant response was not completed: {response.status}")
+    return parse_result(response.id, response.output_text)
+
+
+async def stream_generate(
+    session: dict, question: str | None,
+    scene_index: int | None = None, scene_time: float | None = None, turn_index: int = 0,
+):
+    key = os.environ.get("SUBQ_API_KEY")
+    if not key:
+        raise RuntimeError("SUBQ_API_KEY is not configured")
+    kwargs = request_arguments(session, question, scene_index, scene_time, turn_index)
+    async with AsyncOpenAI(
+        api_key=key,
+        base_url=os.environ.get("SUBQ_BASE_URL", "https://api.subq.ai/v1"),
+        timeout=600,
+        max_retries=0,
+    ) as api:
+        stream = await api.responses.create(**kwargs, stream=True)
+        pieces: list[str] = []
+        completed = False
+        try:
+            async for event in stream:
+                if event.type == "response.output_item.added" and event.item.type == "reasoning":
+                    yield {"type": "status", "stage": "reasoning"}
+                elif event.type == "response.output_text.delta":
+                    pieces.append(event.delta)
+                    yield {"type": "delta", "text": event.delta}
+                elif event.type in {"response.refusal.delta", "response.refusal.done"}:
+                    raise ValueError("Savant refused the request")
+                elif event.type == "response.incomplete":
+                    reason = getattr(event.response.incomplete_details, "reason", None)
+                    raise ValueError(f"Savant response was incomplete: {reason or 'unknown reason'}")
+                elif event.type == "response.failed":
+                    error = getattr(event.response.error, "message", None)
+                    raise ValueError(f"Savant response failed: {error or 'unknown error'}")
+                elif event.type == "response.completed":
+                    if event.response.status != "completed":
+                        raise ValueError(f"Savant response was not completed: {event.response.status}")
+                    response_id, result = parse_result(event.response.id, "".join(pieces))
+                    completed = True
+                    yield {"type": "result", "response_id": response_id, "result": result}
+                    break
+            if not completed:
+                raise ValueError("Savant stream ended before the response completed")
+        finally:
+            await stream.close()

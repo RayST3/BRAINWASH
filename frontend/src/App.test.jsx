@@ -1,6 +1,7 @@
 import React from "react";
+import { TextDecoder, TextEncoder } from "node:util";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { afterEach, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import App from "./App.jsx";
 
 const html = "<html><head></head><body><script>window.renderAt = function(t) {};</script></body></html>";
@@ -13,6 +14,25 @@ const initial = {
 const answered = { ...initial, turns: [...initial.turns, {
   question: "Why?", title: "Answer", scenes: [{ narration: "Because.", html, duration: 10 }],
 }] };
+beforeEach(() => vi.stubGlobal("TextDecoder", TextDecoder));
+
+function streamResponse(session) {
+  const data = JSON.stringify({ title: "Preview", scenes: [{ narration: "Test", html, duration: 10 }] });
+  const events = [
+    { type: "status", stage: "reasoning" },
+    { type: "delta", text: data.slice(0, 30) },
+    { type: "delta", text: data.slice(30) },
+    { type: "complete", session },
+  ];
+  const bytes = new TextEncoder().encode(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(""));
+  let sent = false;
+  return {
+    ok: true, body: { getReader: () => ({
+      read: async () => sent ? { done: true } : (sent = true, { done: false, value: bytes }),
+      cancel: async () => {}, releaseLock: () => {},
+    }) },
+  };
+}
 
 afterEach(() => {
   cleanup();
@@ -28,10 +48,9 @@ it("pauses the explainer for an answer and returns to the same scene", async () 
     pause() {}
     removeAttribute() {}
   });
-  vi.stubGlobal("fetch", vi.fn(async (url, options) => ({
-    ok: true,
-    json: async () => url === "/api/skills" ? [{ id: "graph", label: "Graph" }] : options?.method === "POST" ? answered : [initial],
-  })));
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => url.endsWith("/generate/stream")
+    ? streamResponse(answered)
+    : { ok: true, json: async () => url === "/api/skills" ? [{ id: "graph", label: "Graph" }] : [initial] }));
   render(<App />);
   fireEvent.click(await screen.findByRole("button", { name: /notes.txt/ }));
   const frame = screen.getByTitle("Main explainer animation");
@@ -47,15 +66,15 @@ it("pauses the explainer for an answer and returns to the same scene", async () 
   expect(screen.getByRole("button", { name: "Play" })).toBeTruthy();
   const questionCall = fetch.mock.calls.find(([, options]) => options?.body?.includes("Why?"));
   expect(JSON.parse(questionCall[1].body)).toEqual({ question: "Why?", turn_index: 0, scene_index: 0, scene_time: 3.25 });
+  expect(screen.getByText(html).textContent).toBe(html);
 });
 
 it("offers the available skills and sends the selected skill with the file", async () => {
   const uploaded = { id: "new", filename: "notes.txt", status: "ready", turns: [] };
-  vi.stubGlobal("fetch", vi.fn(async (url, options) => ({
-    ok: true,
-    json: async () => url === "/api/skills" ? [{ id: "graph", label: "Graph" }]
-      : options?.method === "POST" ? (url === "/api/sessions" ? uploaded : initial) : [],
-  })));
+  vi.stubGlobal("fetch", vi.fn(async (url, options) => url.endsWith("/generate/stream")
+    ? streamResponse(initial)
+    : { ok: true, json: async () => url === "/api/skills" ? [{ id: "graph", label: "Graph" }]
+      : options?.method === "POST" ? uploaded : [] }));
   vi.stubGlobal("Audio", class {
     play() { return Promise.resolve(); }
     pause() {}
@@ -70,9 +89,49 @@ it("offers the available skills and sends the selected skill with the file", asy
   });
   fireEvent.submit(screen.getByRole("button", { name: "Create explainer" }).closest("form"));
   await waitFor(() => {
-    const upload = fetch.mock.calls.find(([url, options]) => url === "/api/sessions" && options?.method === "POST");
+    const upload = fetch.mock.calls.find(([url, options]) => url.startsWith("/api/sessions?") && options?.method === "POST");
     expect(upload[1].body.get("style")).toBe("graph");
     expect(upload[1].body.get("file").name).toBe("notes.txt");
     expect(upload[1].body.get("initial_prompt")).toBe("Focus on the conclusion.");
   });
+});
+
+it("shows partial HTML while streaming and keeps it visible after an error", async () => {
+  const encoder = new TextEncoder();
+  let finish;
+  let readCount = 0;
+  const reader = {
+    read: () => {
+      if (readCount++ === 0) {
+        const event = { type: "delta", text: '{"title":"Test","scenes":[{"html":"<p>partial</p>' };
+        return Promise.resolve({ value: encoder.encode(`data: ${JSON.stringify(event)}\n\n`), done: false });
+      }
+      return new Promise((resolve) => { finish = resolve; });
+    },
+    cancel: async () => {}, releaseLock: () => {},
+  };
+  vi.stubGlobal("Audio", class {
+    play() { return Promise.resolve(); }
+    pause() {}
+    removeAttribute() {}
+  });
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (url.endsWith("/generate/stream")) return { ok: true, body: { getReader: () => reader } };
+    if (url === "/api/skills") return { ok: true, json: async () => [] };
+    if (url === "/api/sessions/one") return { ok: true, json: async () => initial };
+    return { ok: true, json: async () => [initial] };
+  }));
+  render(<App />);
+  fireEvent.click(await screen.findByRole("button", { name: /notes.txt/ }));
+  fireEvent.change(screen.getByLabelText("Ask about this document"), { target: { value: "Why?" } });
+  fireEvent.click(screen.getByRole("button", { name: "Ask Savant" }));
+  await screen.findByText("<p>partial</p>");
+  expect(screen.getByText("Savant is generating the explanation...")).toBeTruthy();
+  await act(async () => finish({
+    value: encoder.encode(`data: ${JSON.stringify({ type: "error", message: "Connection lost" })}\n\n`),
+    done: false,
+  }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Connection lost");
+  expect(screen.getByText("<p>partial</p>")).toBeTruthy();
+  expect(screen.getByLabelText("Ask about this document").value).toBe("Why?");
 });

@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Player from "./Player.jsx";
+import { HtmlStreamDecoder, readEventStream } from "./generationStream.js";
 
 async function request(path, options) {
   const response = await fetch(path, options);
@@ -21,8 +22,12 @@ export default function App() {
   const [mainPlaying, setMainPlaying] = useState(false);
   const [answerPlaying, setAnswerPlaying] = useState(false);
   const [answerIndex, setAnswerIndex] = useState(null);
+  const [generationStatus, setGenerationStatus] = useState("");
+  const [liveHtml, setLiveHtml] = useState([]);
   const mainPlayer = useRef(null);
   const answerPlayer = useRef(null);
+  const pendingHtml = useRef([]);
+  const pendingFrame = useRef(null);
   const refresh = useCallback(async () => setSessions(await request("/api/sessions")), []);
 
   useEffect(() => {
@@ -36,11 +41,14 @@ export default function App() {
     try { await action(); }
     catch (err) {
       setError(err.message);
+      setGenerationStatus((status) => status.startsWith("Uploading") ? "Upload failed." : status);
       try { await refresh(); } catch { /* The original error remains visible. */ }
     } finally { setBusy(false); }
   }
 
   function selectSession(item) {
+    resetProgress();
+    setGenerationStatus("");
     setMainPlaying(false);
     setAnswerPlaying(false);
     setAnswerIndex(null);
@@ -48,20 +56,99 @@ export default function App() {
     setSession(item);
   }
 
+  function flushHtml() {
+    if (pendingFrame.current !== null) cancelAnimationFrame(pendingFrame.current);
+    pendingFrame.current = null;
+    const updates = pendingHtml.current;
+    pendingHtml.current = [];
+    if (updates.length) {
+      setLiveHtml((previous) => {
+        const next = [...previous];
+        for (const { scene, text } of updates) next[scene] = (next[scene] || "") + text;
+        return next;
+      });
+    }
+  }
+
+  function resetProgress() {
+    if (pendingFrame.current !== null) cancelAnimationFrame(pendingFrame.current);
+    pendingFrame.current = null;
+    pendingHtml.current = [];
+    setLiveHtml([]);
+  }
+
+  async function streamGeneration(current, payload) {
+    const parser = new HtmlStreamDecoder();
+    let completed = null;
+    setGenerationStatus("Waiting for Savant...");
+    try {
+      const response = await fetch(`/api/sessions/${current.id}/generate/stream`, {
+        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payload),
+      });
+      if (!response.ok) {
+        const body = await response.json();
+        throw new Error(body.detail || `Request failed (${response.status})`);
+      }
+      await readEventStream(response, (event) => {
+        if (event.type === "status") {
+          const stages = {
+            processing: "Savant is processing the document...",
+            waiting: "Waiting for Savant...",
+            reasoning: "Savant is reasoning...",
+            saving: "Saving the completed explanation...",
+          };
+          if (stages[event.stage]) setGenerationStatus(stages[event.stage]);
+        } else if (event.type === "delta") {
+          setGenerationStatus("Savant is generating the explanation...");
+          pendingHtml.current.push(...parser.push(event.text));
+          if (pendingHtml.current.length && pendingFrame.current === null) {
+            pendingFrame.current = requestAnimationFrame(flushHtml);
+          }
+        } else if (event.type === "complete") {
+          completed = event.session;
+        } else if (event.type === "error") {
+          throw new Error(event.message);
+        }
+      });
+      if (!completed) throw new Error("The generation stream ended before completion");
+      setGenerationStatus("Generation complete.");
+      return completed;
+    } catch (error) {
+      let latest;
+      try {
+        latest = await request(`/api/sessions/${current.id}`);
+      } catch (reconcileError) {
+        throw new Error(`${error.message}. Could not check whether the response was saved: ${reconcileError.message}`);
+      }
+      if (latest.turns.length > current.turns.length) {
+        const newTurns = latest.turns.slice(current.turns.length);
+        if (newTurns.length !== 1 || newTurns[0].question !== (payload.question ?? null)) {
+          throw new Error("The session changed while checking the result. Refresh before retrying.");
+        }
+        setGenerationStatus("Generation complete.");
+        return latest;
+      }
+      setGenerationStatus("Generation stopped. Partial code is shown below.");
+      throw new Error(`${error.message}. You can retry; another request may incur a charge.`);
+    } finally {
+      flushHtml();
+    }
+  }
+
   async function create(event) {
     event.preventDefault();
     if (!file) return;
+    resetProgress();
+    setGenerationStatus("Uploading the document...");
     await run(async () => {
       const data = new FormData();
       data.append("file", file);
       data.append("style", style);
       data.append("initial_prompt", initialPrompt);
-      const created = await request("/api/sessions", { method: "POST", body: data });
+      const created = await request("/api/sessions?defer_processing=true", { method: "POST", body: data });
       selectSession(created);
       await refresh();
-      const generated = await request(`/api/sessions/${created.id}/generate`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
-      });
+      const generated = await streamGeneration(created, {});
       setSession(generated);
       await refresh();
       setMainPlaying(true);
@@ -69,10 +156,10 @@ export default function App() {
   }
 
   async function generateInitial() {
+    resetProgress();
+    setGenerationStatus("Waiting for Savant...");
     await run(async () => {
-      const generated = await request(`/api/sessions/${session.id}/generate`, {
-        method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({}),
-      });
+      const generated = await streamGeneration(session, {});
       setSession(generated);
       await refresh();
       setMainPlaying(true);
@@ -85,10 +172,11 @@ export default function App() {
     const position = (answerIndex === null ? mainPlayer : answerPlayer).current?.pause();
     setMainPlaying(false);
     setAnswerPlaying(false);
+    resetProgress();
+    setGenerationStatus("Waiting for Savant...");
     await run(async () => {
-      const updated = await request(`/api/sessions/${session.id}/generate`, {
-        method: "POST", headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: question.trim(), ...(position && { turn_index: answerIndex ?? 0, ...position }) }),
+      const updated = await streamGeneration(session, {
+        question: question.trim(), ...(position && { turn_index: answerIndex ?? 0, ...position }),
       });
       setSession(updated);
       setQuestion("");
@@ -143,7 +231,13 @@ export default function App() {
               {session.turns.length > 1 && <div className="card history"><h2>Questions</h2>{session.turns.slice(1).map((turn, i) => <button key={i} disabled={busy} className="session" onClick={() => { setMainPlaying(false); setAnswerPlaying(false); setAnswerIndex(i + 1); }}>{turn.question}</button>)}</div>}
             </>}
           </div>}
-          {busy && <p role="status" className="status">Working with Savant. This may take a little while…</p>}
+          {generationStatus && <p role="status" className="status">{generationStatus}</p>}
+          {liveHtml.length > 0 && <section className="card">
+            <h2>Generated HTML</h2>
+            {liveHtml.map((html, index) => html != null && <div key={index}>
+              <p>Scene {index + 1}</p><pre className="stream-code"><code>{html}</code></pre>
+            </div>)}
+          </section>}
         </div>
       </div>
     </main>

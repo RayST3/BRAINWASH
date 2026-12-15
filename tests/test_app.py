@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 
@@ -83,6 +84,163 @@ def test_persistent_session_and_followup_context(api):
     })
     assert followup.status_code == 200
     assert "an animated answer to: Why? at scene 1, 2.00 seconds" in fake.responses.calls[2]["input"]
+
+
+def stream_events(response):
+    return [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+
+
+def test_streaming_generation_preserves_context_and_commits(api, monkeypatch):
+    client, _ = api
+    response = client.post(
+        "/api/sessions?defer_processing=true",
+        files={"file": ("source.pdf", b"document")},
+        data={"style": "graph", "initial_prompt": "Focus on the conclusion"},
+    )
+    assert response.status_code == 201
+    assert response.json()["status"] == "processing"
+    sid = response.json()["id"]
+    calls = []
+
+    async def stream(session, question, scene_index, scene_time, turn_index):
+        calls.append((session["response_id"], question, scene_index, scene_time, turn_index))
+        yield {"type": "status", "stage": "reasoning"}
+        yield {"type": "delta", "text": '{"scenes":'}
+        yield {"type": "result", "response_id": f"response_{len(calls)}", "result": {
+            "version": 1, "title": "Test",
+            "scenes": [{"narration": "Test", "html": HTML, "duration": 8}],
+        }}
+
+    monkeypatch.setattr(savant, "stream_generate", stream)
+    initial = client.post(f"/api/sessions/{sid}/generate/stream", json={})
+    events = stream_events(initial)
+    assert [event.get("stage") for event in events if event["type"] == "status"] == [
+        "processing", "waiting", "reasoning", "saving",
+    ]
+    assert events[-1]["session"]["turns"][0]["scenes"][0]["html"] == HTML
+    followup = client.post(f"/api/sessions/{sid}/generate/stream", json={
+        "question": "Why?", "turn_index": 0, "scene_index": 0, "scene_time": 3,
+    })
+    assert stream_events(followup)[-1]["type"] == "complete"
+    assert calls == [(None, None, None, None, 0), ("response_1", "Why?", 0, 3.0, 0)]
+    assert len(client.get(f"/api/sessions/{sid}").json()["turns"]) == 2
+
+
+def test_stream_failure_preserves_session_and_releases_lock(api, monkeypatch):
+    client, _ = api
+    sid = create_session(client).json()["id"]
+
+    async def stream(*_args):
+        yield {"type": "delta", "text": "partial"}
+        raise RuntimeError("stream disconnected")
+
+    monkeypatch.setattr(savant, "stream_generate", stream)
+    events = stream_events(client.post(f"/api/sessions/{sid}/generate/stream", json={}))
+    assert events[-2]["text"] == "partial"
+    assert "stream disconnected" in events[-1]["message"]
+    assert client.get(f"/api/sessions/{sid}").json()["turns"] == []
+    lock = main.session_lock(sid)
+    assert lock.acquire(blocking=False)
+    try:
+        busy = stream_events(client.post(f"/api/sessions/{sid}/generate/stream", json={}))
+        assert "Another operation" in busy[0]["message"]
+    finally:
+        lock.release()
+
+
+def test_savant_stream_uses_timeout_and_completed_response(monkeypatch):
+    calls = {}
+    data = json.dumps({
+        "title": "Test", "scenes": [{"narration": "Test", "html": HTML, "duration": 8}],
+    })
+
+    class FakeStream:
+        def __aiter__(self):
+            async def events():
+                yield SimpleNamespace(type="response.output_item.added", item=SimpleNamespace(type="reasoning"))
+                yield SimpleNamespace(type="response.output_text.delta", delta=data[:20])
+                yield SimpleNamespace(type="response.output_text.delta", delta=data[20:])
+                yield SimpleNamespace(type="response.completed", response=SimpleNamespace(id="response_1", status="completed"))
+            return events()
+
+        async def close(self):
+            calls["closed"] = True
+
+    class FakeAsyncClient:
+        def __init__(self, **kwargs):
+            calls["client"] = kwargs
+            self.responses = self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def create(self, **kwargs):
+            calls["request"] = kwargs
+            return FakeStream()
+
+    monkeypatch.setenv("SUBQ_API_KEY", "synthetic-test-key")
+    monkeypatch.setattr(savant, "AsyncOpenAI", FakeAsyncClient)
+    session = {"response_id": None, "file_id": "file_1", "is_image": False, "style": "graph", "initial_prompt": ""}
+
+    async def collect():
+        return [event async for event in savant.stream_generate(session, None)]
+
+    events = asyncio.run(collect())
+    assert calls["client"]["timeout"] == 600
+    assert calls["client"]["max_retries"] == 0
+    assert calls["request"]["stream"] is True
+    assert calls["request"]["input"][0]["file_id"] == "file_1"
+    assert calls["closed"]
+    assert events[0]["stage"] == "reasoning"
+    assert events[-1]["result"]["scenes"][0]["html"] == HTML
+
+
+@pytest.mark.parametrize("event", [
+    SimpleNamespace(type="response.incomplete", response=SimpleNamespace(
+        incomplete_details=SimpleNamespace(reason="max_output_tokens")
+    )),
+    SimpleNamespace(type="response.failed", response=SimpleNamespace(
+        error=SimpleNamespace(message="provider error")
+    )),
+    None,
+])
+def test_savant_stream_does_not_commit_incomplete_response(monkeypatch, event):
+    class FakeStream:
+        def __aiter__(self):
+            async def events():
+                yield SimpleNamespace(type="response.output_text.delta", delta="partial")
+                if event is not None:
+                    yield event
+            return events()
+
+        async def close(self):
+            pass
+
+    class FakeAsyncClient:
+        def __init__(self, **_kwargs):
+            self.responses = self
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return None
+
+        async def create(self, **_kwargs):
+            return FakeStream()
+
+    monkeypatch.setenv("SUBQ_API_KEY", "synthetic-test-key")
+    monkeypatch.setattr(savant, "AsyncOpenAI", FakeAsyncClient)
+    session = {"response_id": None, "file_id": "file_1", "is_image": False, "style": "graph", "initial_prompt": ""}
+
+    async def collect():
+        return [item async for item in savant.stream_generate(session, None)]
+
+    with pytest.raises(ValueError):
+        asyncio.run(collect())
 
 
 def test_selected_skill_is_sent_with_document_and_followups(api):
