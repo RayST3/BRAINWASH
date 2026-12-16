@@ -1,6 +1,7 @@
 ---
 name: low-poly
-description: Makes a PS1/N64-era low-poly 3D animation for a reel, in the style of "low poly shorts". Chunky low-resolution pixels, wobbly vertices, dithering, flat warm lighting and small yellow captions with a thin black outline. The built-in scene is a train platform: a dog sits and waits, a train brakes in and pulls away, and he is still there in the snow. Use when the user runs /low-poly or asks for a low-poly, PS1-style, retro 3D or "low poly shorts" animation.
+description: >-
+  Makes a PS1/N64-era low-poly 3D animation for a reel, in the style of "low poly shorts". Chunky low-resolution pixels, wobbly vertices, dithering, flat warm lighting and small yellow captions with a thin black outline. The built-in scene is a train platform: a dog sits and waits, a train brakes in and pulls away, and he is still there in the snow. Use when the user runs /low-poly or asks for a low-poly, PS1-style, retro 3D or "low poly shorts" animation.
 ---
 
 Browser-only adaptation: use the supplied templates and visual guidance to create live HTML animations. Do not run shell commands, render video, use the example story as the user's document, or access external networks from generated code. Adapt the visuals and timing to the user's material. Templates need a browser runtime and suitable locally supplied dependencies; they are not standalone.

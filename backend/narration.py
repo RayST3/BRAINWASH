@@ -5,9 +5,7 @@ import threading
 from functools import lru_cache
 from pathlib import Path
 
-import espeakng_loader
 import soundfile
-from kokoro_onnx import EspeakConfig, Kokoro
 
 _lock = threading.Lock()
 
@@ -19,31 +17,29 @@ def _cache_file(text: str, voice: str) -> Path:
 
 
 @lru_cache(maxsize=1)
-def _engine() -> Kokoro:
-    directory = Path(os.environ.get("KOKORO_MODEL_DIR", "data/kokoro"))
-    model = directory / "kokoro-v1.0.onnx"
-    voices = directory / "voices-v1.0.bin"
-    if not model.is_file() or not voices.is_file():
-        raise RuntimeError(f"Kokoro model files are missing from {directory}")
-    espeak = EspeakConfig(
-        lib_path=espeakng_loader.get_library_path(),
-        data_path=espeakng_loader.get_data_path(),
-    )
-    return Kokoro(str(model), str(voices), espeak_config=espeak)
+def _engine():
+    from pocket_tts import TTSModel
+
+    return TTSModel.load_model()
 
 
-@lru_cache(maxsize=64)
+@lru_cache(maxsize=8)
+def _voice_state(voice: str):
+    return _engine().get_state_for_audio_prompt(voice)
+
+
+@lru_cache(maxsize=128)
 def _synthesize_cached(text: str, voice: str) -> bytes:
     cached = _cache_file(text, voice)
     if cached.is_file():
         return cached.read_bytes()
     with _lock:
-        samples, rate = _engine().create(
-            text, voice=voice, speed=1.0, lang="en-us"
-        )
-    audio = io.BytesIO()
-    soundfile.write(audio, samples, rate, format="WAV")
-    wav = audio.getvalue()
+        engine = _engine()
+        audio = engine.generate_audio(_voice_state(voice), text)
+    samples = audio.detach().cpu().numpy() if hasattr(audio, "detach") else audio.numpy()
+    buffer = io.BytesIO()
+    soundfile.write(buffer, samples, engine.sample_rate, format="WAV")
+    wav = buffer.getvalue()
     try:
         cached.parent.mkdir(parents=True, exist_ok=True)
         cached.write_bytes(wav)
@@ -52,6 +48,14 @@ def _synthesize_cached(text: str, voice: str) -> bytes:
     return wav
 
 
-def synthesize(text: str) -> bytes:
-    voice = os.environ.get("KOKORO_VOICE", "af_heart")
-    return _synthesize_cached(text, voice)
+def default_voice() -> str:
+    return os.environ.get("POCKET_TTS_VOICE", "alba")
+
+
+def synthesize(text: str, voice: str | None = None) -> bytes:
+    return _synthesize_cached(text, voice or default_voice())
+
+
+def wav_duration(wav: bytes) -> float:
+    info = soundfile.info(io.BytesIO(wav))
+    return float(info.frames) / float(info.samplerate or 1)

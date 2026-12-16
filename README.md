@@ -1,10 +1,12 @@
-# Savant Document Explorer
+# Savant Feed
 
-A local web MVP that turns a document into a narrated HTML animation using SubQ Savant. Pause, ask a question, watch an animated answer, then return to the original. No Tauri app or video rendering is included.
+Upload your documents, GitHub repositories or websites once and get a personal, swipeable feed of short animated explainer videos. Each source is divided into chapters by SubQ Savant, and every chapter becomes its own narrated animation in a randomly chosen visual style so the feed never feels repetitive.
+
+Built with [Agno](https://docs.agno.com) and AgentOS. SubQ Savant does the long-context work: one request reads the whole document and outlines it, and each chapter video is generated from the full source in parallel.
 
 ## Setup
 
-Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js and pnpm. From the project root:
+Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js and pnpm for the frontend.
 
 ```powershell
 uv sync --group dev
@@ -14,42 +16,40 @@ $env:SUBQ_API_KEY = "your-key"
 uv run uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000`. Set the key in your shell; `.env.example` lists the optional environment variables, but is not automatically loaded. For frontend development run `pnpm --dir frontend dev` in a second terminal and open `http://127.0.0.1:5173`.
+Or load a `.env` file directly: `uv run --env-file .env uvicorn backend.main:app --port 8000`.
 
-For local Kokoro narration, download the model files once (about 340 MB):
-
-```powershell
-New-Item -ItemType Directory -Force data\kokoro
-curl.exe -L --fail -o data\kokoro\kokoro-v1.0.onnx https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/kokoro-v1.0.onnx
-curl.exe -L --fail -o data\kokoro\voices-v1.0.bin https://github.com/thewh1teagle/kokoro-onnx/releases/download/model-files-v1.1/voices-v1.0.bin
-```
-
-Set `KOKORO_MODEL_DIR` to use another directory and `KOKORO_VOICE` to select a different voice (default `af_heart`). Synthesis runs locally and can take time on the first scene. If it fails, the player displays an error and offers silent playback with captions.
-
-`requirements.txt` is an export of the locked production dependencies for environments that need it. Regenerate it after dependency changes with `uv export --no-dev --no-hashes --no-emit-project --output-file requirements.txt`; use `uv sync` for normal development.
-
-The local service is intended for one user. Keep it bound to loopback; it has no authentication and is not designed to be exposed to a network. Keep the API key private. The model defaults to `subq-savant-1.4` and the API base URL to `https://api.subq.ai/v1`; override with `SUBQ_MODEL` and `SUBQ_BASE_URL`. Set `SAVANT_DB_PATH` to change the SQLite database location.
+Open `http://127.0.0.1:8000`. `.env.example` lists the optional environment variables.
 
 ## How it works
 
-Upload one PDF, DOC/DOCX, TXT, MD, CSV, TSV, JSON, JSONL, XML, PNG, JPEG or WebP per session. Documents are limited to 50 MiB and images to 10 MiB. Savant also validates the actual file content. Choose a style, optionally add instructions, and create the session. Savant first outlines the material using its existing chapters or logical sections, and you select a chapter to generate its animation on demand. Chapters and their answers are saved locally; selecting a generated chapter plays it without generating it again. Each chapter's generation branches from the outline, and questions branch from the explanation or answer being viewed. Existing sessions remain playable. Kokoro narrates each scene locally; captions remain visible. Asking a question pauses the explainer; after the answer, use **Return to explainer** and **Play** to resume.
+- **One chapter agent** takes any source: PDF, text, image, or a GitHub/website URL (fetched with Agno's built-in GitHub and website tools). It returns a structured chapter list, and for URLs it also stores the fetched Markdown as the source.
+- **One video agent per chapter** runs in parallel, with no concurrency cap. Each chapter is randomly assigned one of the animation skills in `backend/skills/`, loaded through Agno's native Skills support, and the finished HTML bundle is saved as soon as it is ready.
+- Chapters can fail independently; a retry endpoint regenerates just that chapter.
+- The feed ranks finished videos by recency and by the styles and chapters you like, so it adapts to you.
+- **Kyutai Pocket TTS** narrates each scene locally on CPU, with cached WAV output.
+- Sessions, runs and traces live in AgentOS storage; app data lives in SQLite (`SAVANT_DB_PATH`, default `data/sessions.sqlite3`).
 
-The app shows upload, outlining, processing and generation stages, and streams each scene's HTML as text while Savant writes it. Completed HTML is passed unchanged to the player; chapters are animations, not video files. Savant requests use low reasoning effort and a 600-second streaming read timeout. Savant may still need time to begin its response. If the stream fails, partial code remains visible and you can retry, though another request may incur a charge.
+## API
 
-The [animation skills](skills/README.md) appear in the selector. The selected skill and its browser template or engine are sent to Savant alongside the document and on follow-up questions. Savant adapts the reference to create HTML, CSS and JavaScript for each scene. The app provides local fonts, GSAP and Three.js that generated scenes can load. Generated output can vary and may not precisely match a reference.
+- `POST /api/documents` - upload one or more files
+- `POST /api/documents/url` - add a GitHub repository or website
+- `GET /api/documents`, `GET /api/documents/{id}`, `DELETE /api/documents/{id}`
+- `GET /api/feed` - your ranked video feed
+- `GET /api/bundles/{id}` - scenes (HTML, narration, duration)
+- `GET /api/bundles/{id}/scenes/{index}/audio` - Pocket TTS narration
+- `POST /api/chapters/{id}/like`, `POST /api/chapters/{id}/retry`
+- `GET /api/events` - live pipeline events (SSE)
+- `GET /api/skills` - available animation skills
 
-Generated scenes run unchanged as scripts inside a sandboxed iframe. The sandbox is not a complete security boundary: generated code can make network requests or attempt navigation. Use only with documents you are comfortable sending to Savant and avoid viewing sensitive documents in generated animations. Complex or invalid model output can fail generation or playback; retry if necessary. Savant responses, including reasoning, may take time and incur provider charges. Older SVG sessions remain stored but are not playable in the HTML player.
-
-Session metadata, generated content and conversation identifiers are saved locally in SQLite. The uploaded file is stored by Savant until you delete the session. Deletion attempts to remove the provider file first; failures remain visible and can be retried. Savant may separately retain conversation responses according to its own policy: deleting the session does not claim to erase those responses. If a database write fails immediately after upload, cleanup is attempted and any failure is logged. Consult [SubQ's retention documentation](https://docs.subq.ai/using-the-api/data-retention/) before uploading sensitive documents.
+AgentOS adds its own routes for agents, sessions and runs under `/agents` and `/sessions`.
 
 ## Tests
 
 ```powershell
 uv run pytest
 pnpm --dir frontend test
-pnpm --dir frontend build
 ```
 
-Tests use a fake provider. For an optional live smoke test, configure `SUBQ_API_KEY`, start the app, and upload a small document you own. After the outline appears, select a chapter, ask a question, reload the page, then delete the session and verify its file is removed from your SubQ account. Live tests transmit your document to SubQ and may incur charges.
+## Using Savant
 
-For a browser check, watch the status and HTML while generating an explainer, then pause it and ask a question. Confirm the answer also streams and the original resumes manually. If a stream fails, check that partial code remains visible before choosing whether to retry.
+SubQ Savant is the only language model in the app. Its long context is what makes the product possible: the whole uploaded document (or fetched repository) is analyzed in a single request to produce the chapter structure, and every parallel chapter job receives the full source again rather than a retrieval snippet. The model is configured through `SUBQ_BASE_URL` and `SUBQ_MODEL` and is accessed with Agno's OpenAI-compatible Responses adapter.
