@@ -102,8 +102,10 @@ def _files_client():
 
 
 def upload_provider_file(filename: str, raw: bytes) -> str:
+    suffix = Path(filename).suffix.lower()
+    mime = "text/plain" if suffix in TEXT_EXTENSIONS else (mimetypes.guess_type(filename)[0] or "application/octet-stream")
     uploaded = _files_client().files.create(
-        file=(filename, raw, mimetypes.guess_type(filename)[0] or "application/octet-stream"),
+        file=(filename, raw, mime),
         purpose="assistants",
     )
     return uploaded.id
@@ -170,8 +172,14 @@ def ensure_uploaded(pack_id: str, filename: str) -> str:
 def extract_pdf_text(path: Path) -> str:
     from pypdf import PdfReader
 
+    logging.getLogger("pypdf").setLevel(logging.ERROR)
     reader = PdfReader(str(path))
-    return "\n\n".join((page.extract_text() or "") for page in reader.pages).strip()
+    pages = []
+    for index, page in enumerate(reader.pages, start=1):
+        content = (page.extract_text() or "").strip()
+        if content:
+            pages.append(f"[Page {index}]\n{content}")
+    return "\n\n".join(pages).strip()
 
 
 def convert_to_text(pack_id: str, filename: str) -> str:

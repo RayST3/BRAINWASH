@@ -8,12 +8,27 @@ from agno.media import File
 
 from backend import bundles, corpus, main, narration, pipeline, records, tools
 from backend.agents import SavantResponses
-from backend.schemas import Insight, InsightList, Reel, Scene, SourceRef
+from backend.schemas import Beat, Insight, InsightList, ReelScript, SourceRef
+
+
+VALID_HTML = (
+    "<!doctype html><html><head><meta charset='utf-8'><style>"
+    "html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#0a0d16}"
+    "</style></head><body><svg viewBox='0 0 720 1280'><g id='card'><rect x='60' y='240' width='600' height='320'/></g></svg>"
+    "<script src='/api/animation-assets/gsap.min.js'></script><script>"
+    "const tl=gsap.timeline({paused:true});tl.from('#card',{opacity:0,duration:1});"
+    "window.renderAt=function(t){tl.seek(t);};"
+    "window.addEventListener('message',function(e){if(e.data&&e.data.type==='seek')window.renderAt(e.data.time);});"
+    "window.renderAt(0);"
+    "</script></body></html>"
+)
 
 
 @pytest.fixture
 def db(monkeypatch, tmp_path):
     monkeypatch.setenv("SAVANT_DB_PATH", str(tmp_path / "test.sqlite3"))
+    monkeypatch.setattr(narration, "synthesize", lambda text, voice=None: b"RIFFfake")
+    monkeypatch.setattr(narration, "wav_duration", lambda wav: 4.5)
     records.list_packs()
     return tmp_path
 
@@ -79,13 +94,15 @@ def test_pack_generates_insights_then_reels(db, monkeypatch):
     )
     seen_skills = []
 
-    def fake_reel(skill, insight_id):
+    def fake_script(skill, insight_id):
         seen_skills.append(skill)
-        return FakeAgent(Reel(title="Clip", scenes=[
-            Scene(narration="Narration.", html="<html><script>window.renderAt=function(t){}</script></html>", duration=6),
+        return FakeAgent(ReelScript(title="Clip", beats=[
+            Beat(narration="Narration one.", visual_cue="Show notes.md page 1"),
+            Beat(narration="Narration two.", visual_cue="Show slides.md slide 3"),
         ]))
 
-    monkeypatch.setattr(pipeline.agents, "reel_agent", fake_reel)
+    monkeypatch.setattr(pipeline.agents, "reel_script_agent", fake_script)
+    monkeypatch.setattr(pipeline.agents, "reel_html_agent", lambda skill, insight_id: FakeAgent(VALID_HTML))
     asyncio.run(pipeline.process_pack(pack["id"]))
 
     insights = records.list_insights(pack["id"])
@@ -93,7 +110,12 @@ def test_pack_generates_insights_then_reels(db, monkeypatch):
     assert set(seen_skills) <= set(tools.available_skills())
     assert records.get_pack(pack["id"])["status"] == "ready"
     assert records.get_pack(pack["id"])["title"] == "Semester pack"
-    assert len(bundles.feed_items()) == 2
+    items = bundles.feed_items()
+    assert len(items) == 2
+    assert all(item["skill"] in tools.available_skills() for item in items)
+    bundle = bundles.get_bundle(items[0]["bundle_id"])
+    assert bundle["html"] == VALID_HTML
+    assert len(bundle["scenes"]) == 2
 
 
 def test_invalid_reel_is_retried_once(db, monkeypatch):
@@ -103,23 +125,30 @@ def test_invalid_reel_is_retried_once(db, monkeypatch):
         pipeline.agents, "analyst_agent",
         lambda pack_id: FakeAgent(InsightList(pack_title="Pack", insights=[make_insight()])),
     )
+    monkeypatch.setattr(
+        pipeline.agents, "reel_script_agent",
+        lambda skill, insight_id: FakeAgent(ReelScript(title="Good", beats=[
+            Beat(narration="Narration.", visual_cue="Show notes.md"),
+        ])),
+    )
     outputs = [
-        Reel(title="Empty", scenes=[]),
-        Reel(title="Good", scenes=[Scene(narration="Narration.", html="<html></html>", duration=6)]),
+        "<html><body>...</body></html>",
+        VALID_HTML,
     ]
     calls = []
 
-    def reel_sequence(skill, insight_id):
+    def html_sequence(skill, insight_id):
         calls.append(1)
         return FakeAgent(outputs[len(calls) - 1])
 
-    monkeypatch.setattr(pipeline.agents, "reel_agent", reel_sequence)
+    monkeypatch.setattr(pipeline.agents, "reel_html_agent", html_sequence)
     asyncio.run(pipeline.process_pack(pack["id"]))
 
     insights = records.list_insights(pack["id"])
     assert len(calls) == 2
     assert insights[0]["status"] == "ready"
     assert bundles.get_bundle(insights[0]["id"])["title"] == "Good"
+    assert bundles.get_bundle(insights[0]["id"])["html"] == VALID_HTML
 
 
 def test_pack_isolates_reel_failures(db, monkeypatch):
@@ -134,15 +163,16 @@ def test_pack_isolates_reel_failures(db, monkeypatch):
     )
     calls = []
 
-    def flaky_reel(skill, insight_id):
+    def flaky_script(skill, insight_id):
         calls.append(insight_id)
         if len(calls) == 1:
             raise RuntimeError("model exploded")
-        return FakeAgent(Reel(title="Clip", scenes=[
-            Scene(narration="Narration.", html="<html></html>", duration=6),
+        return FakeAgent(ReelScript(title="Clip", beats=[
+            Beat(narration="Narration.", visual_cue="Show receipt"),
         ]))
 
-    monkeypatch.setattr(pipeline.agents, "reel_agent", flaky_reel)
+    monkeypatch.setattr(pipeline.agents, "reel_script_agent", flaky_script)
+    monkeypatch.setattr(pipeline.agents, "reel_html_agent", lambda skill, insight_id: FakeAgent(VALID_HTML))
     asyncio.run(pipeline.process_pack(pack["id"]))
 
     statuses = sorted(insight["status"] for insight in records.list_insights(pack["id"]))
@@ -241,11 +271,12 @@ def test_slow_file_upload_does_not_block_the_event_loop(db, monkeypatch):
         lambda pack_id: FakeAgent(InsightList(pack_title="Pack", insights=[make_insight()])),
     )
     monkeypatch.setattr(
-        pipeline.agents, "reel_agent",
-        lambda skill, insight_id: FakeAgent(Reel(title="Clip", scenes=[
-            Scene(narration="Narration.", html="<html></html>", duration=6),
+        pipeline.agents, "reel_script_agent",
+        lambda skill, insight_id: FakeAgent(ReelScript(title="Clip", beats=[
+            Beat(narration="Narration.", visual_cue="Show doc.pdf"),
         ])),
     )
+    monkeypatch.setattr(pipeline.agents, "reel_html_agent", lambda skill, insight_id: FakeAgent(VALID_HTML))
 
     async def scenario():
         task = asyncio.create_task(pipeline.process_pack(pack["id"]))
@@ -349,11 +380,12 @@ def test_failed_provider_processing_falls_back_to_local_text(db, monkeypatch, fa
         lambda pack_id: FakeAgent(InsightList(pack_title="Pack", insights=[make_insight()])),
     )
     monkeypatch.setattr(
-        pipeline.agents, "reel_agent",
-        lambda skill, insight_id: FakeAgent(Reel(title="Clip", scenes=[
-            Scene(narration="Narration.", html="<html></html>", duration=6),
+        pipeline.agents, "reel_script_agent",
+        lambda skill, insight_id: FakeAgent(ReelScript(title="Clip", beats=[
+            Beat(narration="Narration.", visual_cue="Show book.txt"),
         ])),
     )
+    monkeypatch.setattr(pipeline.agents, "reel_html_agent", lambda skill, insight_id: FakeAgent(VALID_HTML))
 
     asyncio.run(pipeline.process_pack(pack["id"]))
 
@@ -378,3 +410,42 @@ def test_large_sources_are_accepted(db):
     source = records.add_source(pack["id"], "big.md", b"x" * 100_000)
     assert source["chars"] == 100_000
     assert records.get_pack(pack["id"])["corpus"]["tokens"] == 25_000
+
+
+def test_large_text_sources_upload_via_files_api(db, monkeypatch):
+    pack = records.create_pack("Large text pack")
+    records.add_source(pack["id"], "book.txt", b"x" * (corpus.INLINE_TEXT_BYTES + 1000))
+    uploads = []
+    monkeypatch.setattr(records, "upload_provider_file", lambda filename, raw: uploads.append((filename, len(raw))) or "file_bigtxt")
+    monkeypatch.setattr(records, "wait_for_provider_file", lambda file_id, deadline: None)
+    prompt, files, _ = corpus.corpus_payload(records.get_pack(pack["id"]), "go")
+    assert len(uploads) == 1
+    assert files[0].id == "file_bigtxt"
+    assert len(prompt) < 2000
+
+
+def test_run_content_error_surfaces_and_is_transient(db, monkeypatch):
+    from agno.exceptions import ModelProviderError
+    from agno.run.base import RunStatus
+    from backend import agents
+
+    class ContentErrorAgent:
+        async def arun(self, *args, **kwargs):
+            return SimpleNamespace(
+                content="Connection error.",
+                status=RunStatus.error,
+                error_cause=None,
+                metrics=None,
+            )
+
+    with pytest.raises(ModelProviderError) as exc_info:
+        asyncio.run(pipeline._run_agent(ContentErrorAgent(), "hi"))
+    assert "Connection error." in str(exc_info.value)
+    assert agents.is_transient(exc_info.value) is True
+
+
+def test_html_validator_rejects_external_urls_and_unknown_assets():
+    with pytest.raises(ValueError, match="External URL"):
+        pipeline._validate_html(VALID_HTML.replace("</head>", "<script src='https://cdn.example.com/a.js'></script></head>"))
+    with pytest.raises(ValueError, match="Unknown animation asset"):
+        pipeline._validate_html(VALID_HTML.replace("gsap.min.js", "NonExistent-Font.woff2"))

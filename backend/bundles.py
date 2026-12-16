@@ -16,7 +16,14 @@ def bundle_path(insight_id: str) -> Path:
     return bundles_dir() / f"{insight_id}.json"
 
 
-def save_bundle(pack: dict | None, insight: dict, title: str, scenes: list[dict], usage: dict | None = None) -> dict:
+def save_bundle(
+    pack: dict | None,
+    insight: dict,
+    title: str,
+    scenes: list[dict],
+    usage: dict | None = None,
+    html: str | None = None,
+) -> dict:
     record = {
         "id": insight["id"],
         "insight_id": insight["id"],
@@ -33,6 +40,7 @@ def save_bundle(pack: dict | None, insight: dict, title: str, scenes: list[dict]
         "summary": insight["summary"],
         "receipts": insight["receipts"],
         "skill": insight["skill"],
+        "html": html,
         "scenes": scenes,
         "usage": usage,
         "liked": False,

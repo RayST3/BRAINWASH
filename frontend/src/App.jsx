@@ -14,12 +14,13 @@ const TABS = [
   { id: "you", label: "You", icon: "user" },
 ];
 
-const EVENT_TYPES = new Set(["reel_ready", "reel_failed", "insights_ready", "pack_ready", "pack_failed"]);
+const EVENT_TYPES = new Set(["pack_progress", "reel_ready", "reel_failed", "insights_ready", "pack_ready", "pack_failed"]);
 
 export default function App() {
   const [tab, setTab] = useState("feed");
   const [feed, setFeed] = useState([]);
   const [packs, setPacks] = useState([]);
+  const [packProgress, setPackProgress] = useState({});
   const [skills, setSkills] = useState([]);
   const [muted, setMuted] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -49,6 +50,17 @@ export default function App() {
     () =>
       subscribeEvents((event) => {
         if (!EVENT_TYPES.has(event.type)) return;
+        if (event.type === "pack_progress" && event.pack_id) {
+          setPackProgress((current) => ({ ...current, [event.pack_id]: event.stage }));
+          return;
+        }
+        if ((event.type === "pack_ready" || event.type === "pack_failed") && event.pack_id) {
+          setPackProgress((current) => {
+            const next = { ...current };
+            delete next[event.pack_id];
+            return next;
+          });
+        }
         clearTimeout(refreshTimer.current);
         refreshTimer.current = setTimeout(refresh, 900);
       }),
@@ -80,7 +92,7 @@ export default function App() {
           />
         )}
         {tab === "dms" && <Dms />}
-        {tab === "library" && <Library packs={packs} onRefresh={refresh} onUpload={() => setUploadOpen(true)} />}
+        {tab === "library" && <Library packs={packs} progress={packProgress} onRefresh={refresh} onUpload={() => setUploadOpen(true)} />}
         {tab === "you" && <Profile feed={feed} packs={packs} skills={skills} />}
         {error && <div className="toast">{error}</div>}
       </main>

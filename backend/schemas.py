@@ -32,3 +32,13 @@ class Scene(BaseModel):
 class Reel(BaseModel):
     title: str = Field(description="Short title for this reel")
     scenes: list[Scene] = Field(description="One to four scenes for this reel")
+
+
+class Beat(BaseModel):
+    narration: str = Field(description="Concise spoken voiceover line for this beat (1-2 sentences, also shown as caption)")
+    visual_cue: str = Field(description="What animates on screen during this beat, including exact source/location labels")
+
+
+class ReelScript(BaseModel):
+    title: str = Field(description="Short punchy title for this reel")
+    beats: list[Beat] = Field(description="Two to four story beats: finding, evidence with receipts, and study payoff")

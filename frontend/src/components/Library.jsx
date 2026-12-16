@@ -22,7 +22,7 @@ function packLabel(pack) {
   return parts.join(" · ");
 }
 
-export default function Library({ packs, onRefresh, onUpload }) {
+export default function Library({ packs, progress = {}, onRefresh, onUpload }) {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
 
@@ -62,6 +62,10 @@ export default function Library({ packs, onRefresh, onUpload }) {
           <p className="meter-label">
             {packLabel(pack)} · no retrieval
           </p>
+
+          {progress[pack.id] && pack.status !== "ready" && pack.status !== "failed" && (
+            <p className="meter-label">{progress[pack.id]}</p>
+          )}
 
           {pack.error && <p className="error">{pack.error}</p>}
 

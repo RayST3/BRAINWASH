@@ -21,11 +21,18 @@ IMAGES = corpus.IMAGE_EXTENSIONS
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
+    backend_logger = logging.getLogger("backend")
+    if not backend_logger.handlers:
+        handler = logging.StreamHandler()
+        handler.setFormatter(logging.Formatter("%(asctime)s [%(levelname)s] %(message)s", "%H:%M:%S"))
+        backend_logger.addHandler(handler)
+        backend_logger.propagate = False
+    backend_logger.setLevel(logging.INFO)
     if agents.debug_enabled():
         from agno.utils.log import set_log_level_to_debug
 
         set_log_level_to_debug()
-        logging.getLogger("backend").setLevel(logging.DEBUG)
+        backend_logger.setLevel(logging.DEBUG)
         logger.info("Savant debug mode enabled")
     pipeline.recover_stale()
     yield

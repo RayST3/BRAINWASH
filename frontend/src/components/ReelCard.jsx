@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { api, getBundle } from "../api";
-import { formatCount, kindLabel, usageLabel } from "../utils";
+import { formatCount, kindLabel, titleCase, usageLabel } from "../utils";
 import CommentsSheet from "./CommentsSheet";
 import Icon from "./Icons";
 import ScenePlayer from "./ScenePlayer";
@@ -66,12 +66,12 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
 
       <div className="reel-top">
         <span className={`kind-badge kind-${bundle.insight_kind}`}>{kindLabel(bundle.insight_kind)}</span>
+        {bundle.skill && <span className="pack-chip">{titleCase(bundle.skill)}</span>}
         <span className="pack-chip">{bundle.pack_title}</span>
       </div>
 
       <div className="reel-title">
         <h2>{bundle.title}</h2>
-        <p>{bundle.summary}</p>
         <span className="scale-line">
           {formatCount(bundle.pack_tokens)} tokens · {bundle.pack_sources} sources · 1 pass · 0 RAG
         </span>
@@ -102,6 +102,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
             <h3>Receipts</h3>
             <button className="icon-btn" onClick={() => setReceiptsOpen(false)} aria-label="Close receipts">x</button>
           </header>
+          {bundle.summary && <p className="muted" style={{ marginTop: 0 }}>{bundle.summary}</p>}
           {(bundle.receipts || []).map((receipt, index) => (
             <figure key={index}>
               <figcaption>{receipt.source} · {receipt.location}</figcaption>

@@ -12,6 +12,17 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
   const rafRef = useRef(0);
   const total = bundle.scenes.length;
   const scene = bundle.scenes[sceneIndex];
+  const continuous = Boolean(bundle.html);
+  const beatStart = continuous
+    ? (typeof scene?.start === "number"
+      ? scene.start
+      : bundle.scenes.slice(0, sceneIndex).reduce((sum, item) => sum + Math.max(1, Number(item.duration) || 10), 0))
+    : 0;
+
+  useEffect(() => {
+    setSceneIndex(0);
+    elapsed.current = 0;
+  }, [bundleId]);
 
   useEffect(() => {
     elapsed.current = 0;
@@ -38,16 +49,16 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
         setSceneIndex((index) => (index + 1) % total);
         return;
       }
-      iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: elapsed.current }, "*");
+      iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
       if (fillRef.current) fillRef.current.style.width = `${Math.min(100, (elapsed.current / duration) * 100)}%`;
       rafRef.current = requestAnimationFrame(tick);
     };
     rafRef.current = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(rafRef.current);
-  }, [active, playing, scene, total]);
+  }, [active, playing, scene, total, beatStart]);
 
   const seekCurrent = () => {
-    iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: elapsed.current }, "*");
+    iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
   };
 
   return (
@@ -62,9 +73,9 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
       <iframe
         ref={iframeRef}
         className="scene-frame"
-        title={`scene ${sceneIndex + 1}`}
+        title={continuous ? bundle.title : `scene ${sceneIndex + 1}`}
         sandbox="allow-scripts"
-        srcDoc={scene?.html || ""}
+        srcDoc={continuous ? bundle.html : (scene?.html || "")}
         onLoad={seekCurrent}
       />
       <audio ref={audioRef} preload="auto" />
