@@ -4,6 +4,9 @@ import asyncio
 import logging
 import random
 
+from agno.exceptions import ModelProviderError
+from agno.run.base import RunStatus
+
 from . import agents, bundles, corpus, records, tools
 from .schemas import InsightList, Reel
 
@@ -56,6 +59,19 @@ def schedule_insight(insight_id: str) -> None:
 
 # --- Helpers ---------------------------------------------------------------
 
+async def _run_agent(agent, *args, **kwargs):
+    run = await agent.arun(*args, **kwargs)
+    status = getattr(run, "status", None)
+    if status is not None and status != RunStatus.completed:
+        cause = getattr(run, "error_cause", None)
+        message = f"Savant run ended with {status}: {cause or 'no details'}"
+        transient = any(marker in message.lower() for marker in agents.TRANSIENT_MARKERS)
+        raise ModelProviderError(message=message, status_code=503 if transient else 400)
+    if run.content is None:
+        raise ModelProviderError(message="Savant returned an empty response")
+    return run
+
+
 def _usage(run) -> dict | None:
     metrics = getattr(run, "metrics", None)
     if metrics is None:
@@ -104,7 +120,16 @@ async def _prepare_uploads(pack: dict) -> None:
         suffix = path.suffix.lower()
         if suffix in corpus.TEXT_EXTENSIONS or suffix in corpus.IMAGE_EXTENSIONS:
             continue
-        await asyncio.to_thread(records.ensure_uploaded, pack["id"], source["filename"])
+        try:
+            await asyncio.to_thread(records.ensure_uploaded, pack["id"], source["filename"])
+        except (records.ProviderFileError, TimeoutError):
+            logger.warning("Savant did not finish processing %s; extracting its text locally", source["filename"])
+            converted = await asyncio.to_thread(records.convert_to_text, pack["id"], source["filename"])
+            publish({
+                "type": "source_converted",
+                "pack_id": pack["id"],
+                "filename": converted,
+            })
 
 
 async def process_pack(pack_id: str) -> None:
@@ -120,7 +145,7 @@ async def process_pack(pack_id: str) -> None:
         pack = records.get_pack(pack_id)
         agent = agents.analyst_agent(pack_id)
         prompt, files, images = corpus.corpus_payload(pack, ANALYST_TASK)
-        run = await agents.with_backoff(lambda: agent.arun(prompt, files=files, images=images))
+        run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images))
         result = run.content
         if not isinstance(result, InsightList) or not 1 <= len(result.insights) <= 12:
             raise ValueError("The analyst returned no insights")
@@ -167,13 +192,32 @@ async def generate_reel(insight_id: str) -> None:
     })
     try:
         agents.require_api_key()
-        agent = agents.reel_agent(skill, insight_id)
-        async with _reel_semaphore:
-            run = await agents.with_backoff(lambda: agent.arun(_insight_prompt(insight)))
-        reel = run.content
-        if not isinstance(reel, Reel):
-            raise ValueError("The reel agent returned an invalid response")
-        bundles.save_bundle(records.get_pack(insight["pack_id"]), insight, reel.title, _validate_scenes(reel), _usage(run))
+        run = None
+        scenes = None
+        last_error: Exception | None = None
+        for attempt in range(2):
+            agent = agents.reel_agent(skill, insight_id)
+            prompt = _insight_prompt(insight)
+            if attempt:
+                prompt += (
+                    "\n\nYour previous response was invalid. Return 1-4 complete scenes, "
+                    "each with narration, a full HTML document and a duration."
+                )
+            async with _reel_semaphore:
+                attempt_run = await agents.with_backoff(lambda: _run_agent(agent, prompt))
+            try:
+                reel = attempt_run.content
+                if not isinstance(reel, Reel):
+                    raise ValueError("The reel agent returned an invalid response")
+                scenes = _validate_scenes(reel)
+                run = attempt_run
+                break
+            except ValueError as exc:
+                last_error = exc
+                logger.warning("Reel attempt %d for %s was invalid: %s", attempt + 1, insight_id, exc)
+        if run is None or scenes is None:
+            raise last_error or ValueError("The reel agent returned no scenes")
+        bundles.save_bundle(records.get_pack(insight["pack_id"]), insight, run.content.title, scenes, _usage(run))
         records.set_insight_status(insight_id, "ready")
         publish({
             "type": "reel_ready",
@@ -225,7 +269,7 @@ async def answer_doubt(bundle_id: str, question: str) -> tuple[str, dict | None]
         "Answer from the full pack above."
     )
     prompt, files, images = corpus.corpus_payload(pack, prompt)
-    run = await agents.with_backoff(lambda: agent.arun(prompt, files=files, images=images))
+    run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images))
     return str(run.content or "").strip(), _usage(run)
 
 
@@ -242,7 +286,7 @@ async def answer_dm(thread_id: str, question: str) -> dict:
     prompt = f"Recent conversation:\n{history}\n\nUser message: {question}" if history else f"User message: {question}"
     prompt, files, images = corpus.library_payload(prompt)
     agent = agents.dm_agent(thread_id)
-    run = await agents.with_backoff(lambda: agent.arun(prompt, files=files, images=images))
+    run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images))
     answer = str(run.content or "").strip()
     usage = _usage(run)
     records.append_dm_message(thread_id, {"role": "user", "text": question, "created_at": records.now()})
@@ -273,3 +317,4 @@ def recover_stale() -> None:
             insight["status"] in {"failed", "ready"} for insight in insights
         ):
             _refresh_pack(pack["id"])
+

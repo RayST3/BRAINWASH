@@ -21,6 +21,8 @@ USER = "local"
 PACK = "pack"
 INSIGHT = "insight"
 DM = "dm"
+TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml"}
+IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 
 
 def now() -> str:
@@ -89,31 +91,42 @@ def _api_base() -> str:
     return os.environ.get("SUBQ_BASE_URL", "https://api.subq.ai/v1").rstrip("/")
 
 
-def upload_provider_file(filename: str, raw: bytes) -> str:
+def _files_client():
     from openai import OpenAI
 
-    client = OpenAI(
+    return OpenAI(
         api_key=os.environ.get("SUBQ_API_KEY") or "not-provided",
         base_url=_api_base(),
         timeout=float(os.environ.get("SUBQ_TIMEOUT", "600")),
     )
-    uploaded = client.files.create(
+
+
+def upload_provider_file(filename: str, raw: bytes) -> str:
+    uploaded = _files_client().files.create(
         file=(filename, raw, mimetypes.guess_type(filename)[0] or "application/octet-stream"),
         purpose="assistants",
     )
-    deadline = time.time() + float(os.environ.get("SUBQ_FILE_WAIT", "600"))
-    while getattr(uploaded, "status", "processed") != "processed":
-        if getattr(uploaded, "status", None) == "error":
-            raise RuntimeError(f"Savant could not process {filename}")
-        if time.time() > deadline:
-            try:
-                delete_provider_file(uploaded.id)
-            except Exception:
-                logger.exception("Could not delete unprocessed Savant file %s", uploaded.id)
-            raise RuntimeError(f"Timed out waiting for Savant to process {filename}")
-        time.sleep(2)
-        uploaded = client.files.retrieve(uploaded.id)
     return uploaded.id
+
+
+class ProviderFileError(RuntimeError):
+    def __init__(self, file_id: str):
+        super().__init__(f"Savant could not process file {file_id}")
+        self.file_id = file_id
+
+
+def wait_for_provider_file(file_id: str, deadline: float) -> None:
+    client = _files_client()
+    while True:
+        uploaded = client.files.retrieve(file_id)
+        status = getattr(uploaded, "status", "processed")
+        if status == "processed":
+            return
+        if status == "error":
+            raise ProviderFileError(file_id)
+        if time.time() > deadline:
+            raise TimeoutError(f"Savant has not finished processing file {file_id}")
+        time.sleep(2)
 
 
 def delete_provider_file(file_id: str) -> None:
@@ -130,14 +143,67 @@ def ensure_uploaded(pack_id: str, filename: str) -> str:
     source = next((s for s in pack["sources"] if s["filename"] == filename), None) if pack else None
     if source is None:
         raise ValueError("Source not found")
-    if source.get("file_id"):
-        return source["file_id"]
+    if not source.get("file_id"):
+        path = get_source_path(pack_id, filename)
+        if path is None:
+            raise ValueError("Source file is missing")
+        source["file_id"] = upload_provider_file(filename, path.read_bytes())
+        source["file_uploaded_at"] = now()
+        _save(pack)
+    uploaded_at = source.get("file_uploaded_at")
+    started = datetime.fromisoformat(uploaded_at).timestamp() if uploaded_at else 0.0
+    deadline = started + float(os.environ.get("SUBQ_FILE_WAIT", "600"))
+    try:
+        wait_for_provider_file(source["file_id"], deadline)
+    except ProviderFileError:
+        broken_id = source.pop("file_id", None)
+        _save(pack)
+        if broken_id:
+            try:
+                delete_provider_file(broken_id)
+            except Exception:
+                logger.exception("Could not delete failed Savant file %s", broken_id)
+        raise
+    return source["file_id"]
+
+
+def extract_pdf_text(path: Path) -> str:
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(path))
+    return "\n\n".join((page.extract_text() or "") for page in reader.pages).strip()
+
+
+def convert_to_text(pack_id: str, filename: str) -> str:
+    pack = get_pack(pack_id)
+    source = next((s for s in pack["sources"] if s["filename"] == filename), None) if pack else None
+    if source is None:
+        raise ValueError("Source not found")
     path = get_source_path(pack_id, filename)
     if path is None:
         raise ValueError("Source file is missing")
-    source["file_id"] = upload_provider_file(filename, path.read_bytes())
-    _save(pack)
-    return source["file_id"]
+    text = extract_pdf_text(path)
+    if not text:
+        raise RuntimeError(f"Savant could not process {filename} and no text could be extracted from it")
+    if source.get("file_id"):
+        try:
+            delete_provider_file(source["file_id"])
+        except Exception:
+            logger.exception("Could not delete failed Savant file %s", source["file_id"])
+    data = text.encode("utf-8")
+    new_name = f"{path.stem}.txt"
+    save_source(pack_id, new_name, data)
+    path.unlink(missing_ok=True)
+    pack["sources"] = [s for s in pack["sources"] if s["filename"] != filename] + [{
+        "filename": new_name,
+        "kind": "text",
+        "bytes": len(data),
+        "chars": len(text),
+        "tokens": estimate_tokens(len(text)),
+        "added_at": now(),
+    }]
+    _save(_refresh_corpus(pack))
+    return new_name
 
 
 def delete_provider_files(pack_id: str) -> None:
@@ -167,11 +233,14 @@ def delete_source(pack_id: str) -> None:
 # --- Packs -----------------------------------------------------------------
 
 def _refresh_corpus(pack: dict) -> dict:
-    chars = sum(int(source.get("chars") or 0) for source in pack["sources"])
+    text_chars = sum(int(source.get("chars") or 0) for source in pack["sources"])
     pack["corpus"] = {
-        "chars": chars,
-        "tokens": estimate_tokens(chars),
+        "chars": text_chars,
+        "tokens": estimate_tokens(text_chars),
         "sources": len(pack["sources"]),
+        "files": sum(1 for source in pack["sources"] if source.get("kind") == "file"),
+        "images": sum(1 for source in pack["sources"] if source.get("kind") == "image"),
+        "bytes": sum(int(source.get("bytes") or 0) for source in pack["sources"]),
     }
     return pack
 
@@ -223,10 +292,14 @@ def add_source(pack_id: str, filename: str, raw: bytes) -> dict:
             delete_provider_file(previous["file_id"])
         except Exception:
             logger.exception("Could not delete replaced Savant file %s", previous["file_id"])
+    suffix = Path(filename).suffix.lower()
+    kind = "text" if suffix in TEXT_EXTENSIONS else ("image" if suffix in IMAGE_EXTENSIONS else "file")
     source = {
         "filename": filename,
-        "chars": len(raw),
-        "tokens": estimate_tokens(len(raw)),
+        "kind": kind,
+        "bytes": len(raw),
+        "chars": len(raw) if kind == "text" else 0,
+        "tokens": estimate_tokens(len(raw)) if kind == "text" else 0,
         "added_at": now(),
     }
     pack["sources"] = [s for s in pack["sources"] if s["filename"] != filename] + [source]

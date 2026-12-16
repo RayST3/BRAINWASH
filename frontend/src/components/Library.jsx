@@ -3,6 +3,25 @@ import { api } from "../api";
 import { formatCount, kindLabel, statusLabel } from "../utils";
 import Icon from "./Icons";
 
+function megabytes(bytes) {
+  return `${((Number(bytes) || 0) / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+function sourceLabel(source) {
+  return source.kind === "text" ? `${formatCount(source.tokens)} tokens` : megabytes(source.bytes);
+}
+
+function packLabel(pack) {
+  const actual = pack.analyst_usage?.input_tokens;
+  if (actual) return `${formatCount(actual)} tokens (Savant usage)`;
+  const parts = [];
+  if (pack.corpus.tokens) parts.push(`~${formatCount(pack.corpus.tokens)} text tokens`);
+  if (pack.corpus.files) parts.push(`${pack.corpus.files} docs`);
+  if (pack.corpus.images) parts.push(`${pack.corpus.images} images`);
+  if (!parts.length) parts.push("0 tokens");
+  return parts.join(" · ");
+}
+
 export default function Library({ packs, onRefresh, onUpload }) {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
@@ -35,13 +54,13 @@ export default function Library({ packs, onRefresh, onUpload }) {
           <header className="pack-head">
             <div>
               <h2>{pack.title}</h2>
-              <p className="muted">{pack.sources.length} sources · {formatCount(pack.corpus.tokens)} tokens</p>
+              <p className="muted">{pack.sources.length} sources · {megabytes(pack.corpus.bytes)} · {packLabel(pack)}</p>
             </div>
             <span className={`status status-${pack.status}`}>{statusLabel(pack.status)}</span>
           </header>
 
           <p className="meter-label">
-            {formatCount(pack.corpus.tokens)} tokens · {pack.corpus.sources} sources · no retrieval
+            {packLabel(pack)} · no retrieval
           </p>
 
           {pack.error && <p className="error">{pack.error}</p>}
@@ -50,7 +69,7 @@ export default function Library({ packs, onRefresh, onUpload }) {
             {pack.sources.map((source) => (
               <li key={source.filename}>
                 <span>{source.filename}</span>
-                <span className="muted">{formatCount(source.tokens)} tokens</span>
+                <span className="muted">{sourceLabel(source)}</span>
               </li>
             ))}
           </ul>

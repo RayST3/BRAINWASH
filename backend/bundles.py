@@ -22,7 +22,10 @@ def save_bundle(pack: dict | None, insight: dict, title: str, scenes: list[dict]
         "insight_id": insight["id"],
         "pack_id": insight["pack_id"],
         "pack_title": pack["title"] if pack else None,
-        "pack_tokens": (pack.get("corpus") or {}).get("tokens", 0) if pack else 0,
+        "pack_tokens": (
+            (pack.get("analyst_usage") or {}).get("input_tokens")
+            or (pack.get("corpus") or {}).get("tokens", 0)
+        ) if pack else 0,
         "pack_sources": len(pack["sources"]) if pack else 0,
         "title": title,
         "insight_title": insight["title"],

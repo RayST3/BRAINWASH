@@ -91,6 +91,10 @@ def database() -> SqliteDb:
     return _database(str(database_path()))
 
 
+def debug_enabled() -> bool:
+    return os.environ.get("SAVANT_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
 def require_api_key() -> None:
     if not os.environ.get("SUBQ_API_KEY"):
         raise RuntimeError("SUBQ_API_KEY is not configured")
@@ -108,13 +112,21 @@ def savant_model(reasoning_effort: str = "low", prompt_cache_key: str | None = N
     )
 
 
-def _is_rate_limit(exc: Exception) -> bool:
-    if isinstance(exc, (ModelRateLimitError, RetryableModelProviderError)):
+TRANSIENT_MARKERS = (
+    "rate_limit", "model_rejected_request", "connection", "timeout", "timed out",
+    "overloaded", "temporarily", "server error", "bad gateway", "service unavailable",
+)
+
+
+def is_transient(exc: Exception) -> bool:
+    if isinstance(exc, (ModelRateLimitError, RetryableModelProviderError, TimeoutError, ConnectionError)):
         return True
-    text = str(exc).lower()
-    return isinstance(exc, ModelProviderError) and (
-        "429" in text or "rate_limit" in text or "model_rejected_request" in text
-    )
+    if isinstance(exc, ModelProviderError):
+        if getattr(exc, "status_code", None) in {408, 409, 429, 500, 502, 503, 504, 529}:
+            return True
+        text = str(exc).lower()
+        return any(marker in text for marker in TRANSIENT_MARKERS)
+    return False
 
 
 async def with_backoff(call, attempts: int = 5, base: float = 2.0, cap: float = 60.0):
@@ -122,10 +134,10 @@ async def with_backoff(call, attempts: int = 5, base: float = 2.0, cap: float = 
         try:
             return await call()
         except Exception as exc:
-            if not _is_rate_limit(exc) or attempt == attempts - 1:
+            if not is_transient(exc) or attempt == attempts - 1:
                 raise
             delay = min(cap, base * (2 ** attempt)) * (0.5 + random.random())
-            logger.warning("Savant rate limited (%s); retrying in %.1fs", exc, delay)
+            logger.warning("Savant request failed transiently (%s); retrying in %.1fs", exc, delay)
             await asyncio.sleep(delay)
 
 
@@ -141,6 +153,7 @@ def ingestion_agent() -> Agent:
         name="ingestion",
         model=savant_model(),
         db=database(),
+        debug_mode=debug_enabled(),
         tools=_ingestion_tools(),
         instructions=[INGESTION_INSTRUCTIONS],
     )
@@ -149,8 +162,9 @@ def ingestion_agent() -> Agent:
 def analyst_agent(pack_id: str) -> Agent:
     return Agent(
         name="analyst",
-        model=savant_model("high", prompt_cache_key=pack_id),
+        model=savant_model(os.environ.get("SUBQ_ANALYST_EFFORT", "low"), prompt_cache_key=pack_id),
         db=database(),
+        debug_mode=debug_enabled(),
         session_id=f"analyst-{pack_id}",
         output_schema=InsightList,
         instructions=[ANALYST_INSTRUCTIONS],
@@ -169,6 +183,7 @@ def reel_agent(skill: str, insight_id: str) -> Agent:
         name="reel",
         model=savant_model("low"),
         db=database(),
+        debug_mode=debug_enabled(),
         session_id=f"reel-{insight_id}",
         skills=tools.animation_skills(),
         tools=[tools.VideoTools(insight_id)],
@@ -183,6 +198,7 @@ def doubt_agent(conversation_id: str, prompt_cache_key: str) -> Agent:
         name="doubt",
         model=savant_model("low", prompt_cache_key=prompt_cache_key),
         db=database(),
+        debug_mode=debug_enabled(),
         session_id=f"doubt-{conversation_id}",
         instructions=[DOUBT_INSTRUCTIONS],
     )
@@ -193,6 +209,7 @@ def dm_agent(thread_id: str) -> Agent:
         name="dm",
         model=savant_model("low", prompt_cache_key="all-packs"),
         db=database(),
+        debug_mode=debug_enabled(),
         session_id=f"dm-{thread_id}",
         instructions=[DM_INSTRUCTIONS],
     )
@@ -207,3 +224,4 @@ def registered_agents() -> list[Agent]:
         dm_agent("template"),
         ingestion_agent(),
     ]
+

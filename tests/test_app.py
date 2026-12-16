@@ -96,6 +96,32 @@ def test_pack_generates_insights_then_reels(db, monkeypatch):
     assert len(bundles.feed_items()) == 2
 
 
+def test_invalid_reel_is_retried_once(db, monkeypatch):
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    pack = make_pack()
+    monkeypatch.setattr(
+        pipeline.agents, "analyst_agent",
+        lambda pack_id: FakeAgent(InsightList(pack_title="Pack", insights=[make_insight()])),
+    )
+    outputs = [
+        Reel(title="Empty", scenes=[]),
+        Reel(title="Good", scenes=[Scene(narration="Narration.", html="<html></html>", duration=6)]),
+    ]
+    calls = []
+
+    def reel_sequence(skill, insight_id):
+        calls.append(1)
+        return FakeAgent(outputs[len(calls) - 1])
+
+    monkeypatch.setattr(pipeline.agents, "reel_agent", reel_sequence)
+    asyncio.run(pipeline.process_pack(pack["id"]))
+
+    insights = records.list_insights(pack["id"])
+    assert len(calls) == 2
+    assert insights[0]["status"] == "ready"
+    assert bundles.get_bundle(insights[0]["id"])["title"] == "Good"
+
+
 def test_pack_isolates_reel_failures(db, monkeypatch):
     monkeypatch.setenv("SUBQ_API_KEY", "test-key")
     pack = make_pack()
@@ -187,6 +213,7 @@ def test_pdf_sources_use_files_api_and_cache_ids(db, monkeypatch):
         return "file_test123"
 
     monkeypatch.setattr(records, "upload_provider_file", fake_upload)
+    monkeypatch.setattr(records, "wait_for_provider_file", lambda file_id, deadline: None)
     _, files, _ = corpus.corpus_payload(records.get_pack(pack["id"]), "go")
     assert files[0].id == "file_test123"
     corpus.corpus_payload(records.get_pack(pack["id"]), "again")
@@ -208,6 +235,7 @@ def test_slow_file_upload_does_not_block_the_event_loop(db, monkeypatch):
         return "file_slow"
 
     monkeypatch.setattr(records, "upload_provider_file", slow_upload)
+    monkeypatch.setattr(records, "wait_for_provider_file", lambda file_id, deadline: None)
     monkeypatch.setattr(
         pipeline.agents, "analyst_agent",
         lambda pack_id: FakeAgent(InsightList(pack_title="Pack", insights=[make_insight()])),
@@ -230,6 +258,119 @@ def test_slow_file_upload_does_not_block_the_event_loop(db, monkeypatch):
     elapsed = asyncio.run(scenario())
     assert elapsed < 0.5
     assert records.get_pack(pack["id"])["status"] == "ready"
+
+
+def test_backoff_retries_connection_errors(monkeypatch):
+    from agno.exceptions import ModelProviderError
+
+    from backend import agents
+
+    async def no_sleep(delay):
+        return None
+
+    monkeypatch.setattr(agents.asyncio, "sleep", no_sleep)
+    attempts = []
+
+    async def flaky():
+        attempts.append(1)
+        if len(attempts) < 3:
+            raise ModelProviderError(message="Connection error.", status_code=502)
+        return "ok"
+
+    assert asyncio.run(agents.with_backoff(flaky)) == "ok"
+    assert len(attempts) == 3
+
+
+def test_errored_run_surfaces_provider_cause(db, monkeypatch):
+    from agno.run.base import RunStatus
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    pack = make_pack()
+
+    class ErrorAgent:
+        async def arun(self, *args, **kwargs):
+            return SimpleNamespace(
+                content=None,
+                status=RunStatus.error,
+                error_cause="Connection error.",
+                metrics=None,
+            )
+
+    monkeypatch.setattr(pipeline.agents, "analyst_agent", lambda pack_id: ErrorAgent())
+
+    async def directly(call, **kwargs):
+        return await call()
+
+    monkeypatch.setattr(pipeline.agents, "with_backoff", directly)
+    asyncio.run(pipeline.process_pack(pack["id"]))
+
+    pack = records.get_pack(pack["id"])
+    assert pack["status"] == "failed"
+    assert "Connection error." in pack["error"]
+    assert "no insights" not in pack["error"]
+
+
+def test_file_wait_timeout_keeps_file_id_for_retry(db, monkeypatch):
+    pack = records.create_pack("PDF pack")
+    records.add_source(pack["id"], "doc.pdf", b"%PDF-1.4 fake")
+    uploads = []
+    monkeypatch.setattr(records, "upload_provider_file", lambda filename, raw: uploads.append(filename) or "file_keep")
+
+    def timeout(file_id, deadline):
+        raise TimeoutError(file_id)
+
+    monkeypatch.setattr(records, "wait_for_provider_file", timeout)
+    with pytest.raises(TimeoutError):
+        records.ensure_uploaded(pack["id"], "doc.pdf")
+    assert records.get_pack(pack["id"])["sources"][0]["file_id"] == "file_keep"
+
+    monkeypatch.setattr(records, "wait_for_provider_file", lambda file_id, deadline: None)
+    assert records.ensure_uploaded(pack["id"], "doc.pdf") == "file_keep"
+    assert uploads == ["doc.pdf"]
+
+
+@pytest.mark.parametrize("failure", ["error", "timeout"])
+def test_failed_provider_processing_falls_back_to_local_text(db, monkeypatch, failure):
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    pack = records.create_pack("Broken PDF")
+    records.add_source(pack["id"], "book.pdf", b"%PDF-1.4 fake")
+    monkeypatch.setattr(records, "upload_provider_file", lambda filename, raw: "file_broken")
+
+    def broken(file_id, deadline):
+        if failure == "error":
+            raise records.ProviderFileError(file_id)
+        raise TimeoutError(file_id)
+
+    monkeypatch.setattr(records, "wait_for_provider_file", broken)
+    monkeypatch.setattr(records, "delete_provider_file", lambda file_id: None)
+    monkeypatch.setattr(records, "extract_pdf_text", lambda path: "Extracted textbook text. " * 50)
+    monkeypatch.setattr(
+        pipeline.agents, "analyst_agent",
+        lambda pack_id: FakeAgent(InsightList(pack_title="Pack", insights=[make_insight()])),
+    )
+    monkeypatch.setattr(
+        pipeline.agents, "reel_agent",
+        lambda skill, insight_id: FakeAgent(Reel(title="Clip", scenes=[
+            Scene(narration="Narration.", html="<html></html>", duration=6),
+        ])),
+    )
+
+    asyncio.run(pipeline.process_pack(pack["id"]))
+
+    pack = records.get_pack(pack["id"])
+    assert [source["filename"] for source in pack["sources"]] == ["book.txt"]
+    assert pack["sources"][0]["kind"] == "text"
+    assert pack["status"] == "ready"
+
+
+def test_binary_sources_do_not_inflate_token_estimates(db):
+    pack = records.create_pack("Mixed pack")
+    records.add_source(pack["id"], "notes.md", b"x" * 400)
+    records.add_source(pack["id"], "book.pdf", b"%PDF" + b"y" * 9996)
+    corpus_stats = records.get_pack(pack["id"])["corpus"]
+    assert corpus_stats["tokens"] == 100
+    assert corpus_stats["files"] == 1
+    assert corpus_stats["bytes"] == 10_400
 
 
 def test_large_sources_are_accepted(db):
