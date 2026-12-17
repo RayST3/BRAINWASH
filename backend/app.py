@@ -35,6 +35,7 @@ async def lifespan(_app: FastAPI):
         backend_logger.setLevel(logging.DEBUG)
         logger.info("Savant debug mode enabled")
     pipeline.recover_stale()
+    pipeline.schedule_unverified_audit()
     yield
 
 

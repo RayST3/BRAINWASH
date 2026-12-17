@@ -4,6 +4,7 @@ import logging
 import mimetypes
 import os
 import shutil
+import threading
 import time
 import uuid
 from datetime import datetime, timezone
@@ -25,6 +26,7 @@ TOPIC = "topic"
 DM = "dm"
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
+_db_lock = threading.RLock()
 
 
 def now() -> str:
@@ -36,25 +38,28 @@ def estimate_tokens(chars: int) -> int:
 
 
 def _save(data: dict) -> dict:
-    agents.database().upsert_session(AgentSession(
-        session_id=data["id"],
-        agent_id=APP,
-        user_id=USER,
-        session_data=data,
-    ))
-    return data
+    with _db_lock:
+        agents.database().upsert_session(AgentSession(
+            session_id=data["id"],
+            agent_id=APP,
+            user_id=USER,
+            session_data=data,
+        ))
+        return data
 
 
 def _load(session_id: str) -> dict | None:
-    session = agents.database().get_session(session_id)
-    data = getattr(session, "session_data", None) if session else None
-    if isinstance(data, dict) and data.get("app") == APP:
-        return data
-    return None
+    with _db_lock:
+        session = agents.database().get_session(session_id)
+        data = getattr(session, "session_data", None) if session else None
+        if isinstance(data, dict) and data.get("app") == APP:
+            return data
+        return None
 
 
 def _delete(session_id: str) -> None:
-    agents.database().delete_session(session_id)
+    with _db_lock:
+        agents.database().delete_session(session_id)
 
 
 def delete_record(session_id: str) -> None:
@@ -62,15 +67,16 @@ def delete_record(session_id: str) -> None:
 
 
 def _all(kind: str) -> list[dict]:
-    sessions = agents.database().get_sessions(deserialize=True) or []
-    return [
-        session.session_data
-        for session in sessions
-        if isinstance(session, AgentSession)
-        and isinstance(session.session_data, dict)
-        and session.session_data.get("app") == APP
-        and session.session_data.get("kind") == kind
-    ]
+    with _db_lock:
+        sessions = agents.database().get_sessions(deserialize=True) or []
+        return [
+            session.session_data
+            for session in sessions
+            if isinstance(session, AgentSession)
+            and isinstance(session.session_data, dict)
+            and session.session_data.get("app") == APP
+            and session.session_data.get("kind") == kind
+        ]
 
 
 # --- Files on disk & SubQ Files API ----------------------------------------
@@ -133,7 +139,7 @@ def wait_for_provider_file(file_id: str, deadline: float) -> None:
             raise ProviderFileError(file_id)
         if time.time() > deadline:
             raise TimeoutError(f"Savant has not finished processing file {file_id}")
-        time.sleep(2)
+        time.sleep(1)
 
 
 def delete_provider_file(file_id: str) -> None:
@@ -149,12 +155,15 @@ def ensure_uploaded(doc_id: str) -> str:
     doc = get_document(doc_id)
     if doc is None:
         raise ValueError("Document not found")
+    if doc.get("file_id") and doc.get("file_ready"):
+        return doc["file_id"]
     if not doc.get("file_id"):
         path = get_source_path(doc["filename"])
         if path is None:
             raise ValueError("Source file is missing")
         doc["file_id"] = upload_provider_file(doc["filename"], path.read_bytes())
         doc["file_uploaded_at"] = now()
+        doc["file_ready"] = False
         _save(doc)
     uploaded_at = doc.get("file_uploaded_at")
     started = datetime.fromisoformat(uploaded_at).timestamp() if uploaded_at else 0.0
@@ -163,6 +172,7 @@ def ensure_uploaded(doc_id: str) -> str:
         wait_for_provider_file(doc["file_id"], deadline)
     except ProviderFileError:
         broken_id = doc.pop("file_id", None)
+        doc["file_ready"] = False
         _save(doc)
         if broken_id:
             try:
@@ -170,10 +180,28 @@ def ensure_uploaded(doc_id: str) -> str:
             except Exception:
                 logger.exception("Could not delete failed Savant file %s", broken_id)
         raise
+    doc["file_ready"] = True
+    _save(doc)
     return doc["file_id"]
 
 
 def extract_pdf_text(path: Path) -> str:
+    try:
+        import pymupdf
+    except ImportError:
+        try:
+            import fitz as pymupdf
+        except ImportError:
+            pymupdf = None
+    if pymupdf is not None:
+        pages = []
+        with pymupdf.open(str(path)) as pdf:
+            for index, page in enumerate(pdf, start=1):
+                content = (page.get_text("text") or "").strip()
+                if content:
+                    pages.append(f"[Page {index}]\n{content}")
+        return "\n\n".join(pages).strip()
+
     from pypdf import PdfReader
 
     logging.getLogger("pypdf").setLevel(logging.ERROR)
@@ -213,6 +241,7 @@ def convert_to_text(doc_id: str) -> str:
         "tokens": estimate_tokens(len(text)),
         "file_id": None,
         "file_uploaded_at": None,
+        "file_ready": False,
     })
     _save(doc)
     return new_name
@@ -292,6 +321,7 @@ def add_document(filename: str, raw: bytes, source_url: str | None = None) -> di
         "tokens": estimate_tokens(text_len),
         "file_id": None,
         "file_uploaded_at": None,
+        "file_ready": False,
         "added_at": now(),
     }
     return _save(doc)
@@ -351,8 +381,8 @@ def replace_topics(topics: list[dict], initial_batch: int = 4) -> list[dict]:
             "chapter_ref": topic["chapter_ref"],
             "title": topic["title"],
             "concept_summary": topic["concept_summary"],
-            "key_facts": topic["key_facts"],
-            "faux_comments": topic["faux_comments"],
+            "key_facts": topic.get("key_facts") or [],
+            "faux_comments": topic.get("faux_comments") or [],
             "skill": "",
             "status": "queued" if idx < initial_batch else "pending",
             "error": None,
@@ -381,6 +411,10 @@ def _update_topic(topic_id: str, **fields) -> dict | None:
 
 def set_topic_skill(topic_id: str, skill: str) -> None:
     _update_topic(topic_id, skill=skill)
+
+
+def set_topic_details(topic_id: str, key_facts: list[str], faux_comments: list[dict]) -> None:
+    _update_topic(topic_id, key_facts=key_facts, faux_comments=faux_comments)
 
 
 def set_topic_status(topic_id: str, status: str, error: str | None = None) -> None:

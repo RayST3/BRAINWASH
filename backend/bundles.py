@@ -24,6 +24,7 @@ def save_bundle(
     scenes: list[dict],
     usage: dict | None = None,
     html: str | None = None,
+    verified: bool = False,
 ) -> dict:
     record = {
         "id": topic["id"],
@@ -41,6 +42,7 @@ def save_bundle(
         "faux_comments": topic.get("faux_comments") or [],
         "skill": topic["skill"],
         "html": html,
+        "verified": verified,
         "scenes": scenes,
         "usage": usage,
         "liked": False,
@@ -69,6 +71,14 @@ def delete_bundle(topic_id: str) -> None:
 
 def _write_bundle(bundle: dict) -> None:
     bundle_path(bundle["id"]).write_text(json.dumps(bundle), encoding="utf-8")
+
+
+def mark_verified(topic_id: str) -> None:
+    bundle = get_bundle(topic_id)
+    if bundle is None or bundle.get("verified"):
+        return
+    bundle["verified"] = True
+    _write_bundle(bundle)
 
 
 def toggle_like(topic_id: str) -> bool:

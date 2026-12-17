@@ -41,7 +41,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
 
   if (error) {
     return (
-      <section className="reel reel-error">
+      <section className="reel reel-error" data-id={item.bundle_id}>
         <p>{error}</p>
       </section>
     );
@@ -49,7 +49,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
 
   if (!bundle) {
     return (
-      <section className="reel reel-loading">
+      <section className="reel reel-loading" data-id={item.bundle_id}>
         <div className="spinner" />
       </section>
     );

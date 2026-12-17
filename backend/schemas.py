@@ -18,10 +18,18 @@ class FauxComment(BaseModel):
     receipts: list[SourceRef] = Field(description="One to two verbatim receipts backing this comment")
 
 
-class Topic(BaseModel):
+class TopicOutline(BaseModel):
     chapter_ref: str = Field(description="Short chapter or source scope, e.g. 'Ch. 4 · Digital Signals'")
     title: str = Field(description="Catchy, curiosity-driven title for a short teaching reel")
-    concept_summary: str = Field(description="Two sentences explaining what concept this reel teaches and the intuition behind it")
+    concept_summary: str = Field(description="One to two crisp sentences explaining what concept this reel teaches and the intuition behind it")
+
+
+class CurriculumOutline(BaseModel):
+    library_title: str = Field(description="Short descriptive subject title for the user's current study library (e.g. 'OS & Software Design', never a schema name)")
+    topics: list[TopicOutline] = Field(description="Ordered curriculum of 12 to 30 concrete teachable topics spanning the whole library")
+
+
+class Topic(TopicOutline):
     key_facts: list[str] = Field(description="Three to six concrete facts, formulas, mechanisms, or examples from the library to teach accurately")
     faux_comments: list[FauxComment] = Field(description="One to three cross-library faux comments (contradictions, recurrences, gaps, connections) for the comment section")
 
@@ -38,4 +46,11 @@ class Beat(BaseModel):
 
 class ReelScript(BaseModel):
     title: str = Field(description="Short scroll-stopping hook title for this reel")
+    beats: list[Beat] = Field(description="Three to four story beats: hook, metaphor/mechanism, example, and aha payoff")
+
+
+class GroundedReelScript(BaseModel):
+    title: str = Field(description="Short scroll-stopping hook title for this reel")
+    key_facts: list[str] = Field(description="Three to five concrete facts, formulas, mechanisms, or examples directly from the library to teach accurately")
+    faux_comments: list[FauxComment] = Field(description="One to two cross-library faux comments (contradictions, recurrences, gaps, connections) with verbatim receipts")
     beats: list[Beat] = Field(description="Three to four story beats: hook, metaphor/mechanism, example, and aha payoff")

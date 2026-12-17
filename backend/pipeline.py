@@ -11,18 +11,20 @@ import uuid
 from agno.exceptions import ModelProviderError
 from agno.run.base import RunStatus
 
-from . import agents, bundles, corpus, narration, records, tools
-from .schemas import CurriculumPlan, ReelScript
+from . import agents, bundles, corpus, narration, records, tools, verifier
+from .schemas import CurriculumOutline, CurriculumPlan, GroundedReelScript, ReelScript
 
 logger = logging.getLogger(__name__)
 
 CURRICULUM_TASK = (
-    "Read the entire library above and return the ordered CurriculumPlan of concrete, engaging teaching reel topics "
-    "spanning all chapters and sources, each with key_facts and cross-library faux_comments backed by verbatim receipts."
+    "Read the entire library above and return a concise, ordered topic roadmap of 12 to 30 concrete, engaging "
+    "teaching reel topics spanning all chapters and sources (chapter_ref, title, concept_summary only), "
+    "plus a natural subject-based library_title."
 )
 PDF_DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024
 
-_reel_semaphore = asyncio.Semaphore(3)
+_reel_semaphore = asyncio.Semaphore(4)
+_html_semaphore = asyncio.Semaphore(4)
 _tasks: set[asyncio.Task] = set()
 _subscribers: set[asyncio.Queue] = set()
 
@@ -64,6 +66,10 @@ def schedule_library() -> None:
 
 def schedule_topic(topic_id: str) -> None:
     _spawn(generate_reel(topic_id))
+
+
+def schedule_unverified_audit() -> None:
+    _spawn(verify_and_retry_unverified())
 
 
 def schedule_batch(count: int = 4) -> list[str]:
@@ -135,10 +141,15 @@ async def _run_agent(agent, *args, label: str = "agent", **kwargs):
     if getattr(run, "content", None) is None:
         raise ModelProviderError(message="Model returned an empty response", status_code=400)
     usage = _usage(run)
+    model_obj = getattr(agent, "model", None)
+    used_model = getattr(run, "model", None) or getattr(model_obj, "id", None) or "unknown"
+    used_provider = getattr(run, "model_provider", None) or (type(model_obj).__name__ if model_obj else "unknown")
     logger.info(
-        "[%s] finished in %.1fs%s",
+        "[%s] finished in %.1fs model=%s (%s)%s",
         label,
         time.perf_counter() - started,
+        used_model,
+        used_provider,
         f" (in={usage['input_tokens']}, cached={usage['cache_read_tokens']}, out={usage['output_tokens']}, reasoning={usage['reasoning_tokens']})" if usage else "",
     )
     return run
@@ -193,7 +204,7 @@ def _validate_html(raw: str) -> str:
     if "message" not in lower:
         raise ValueError("Returned HTML must listen for postMessage seek events")
     external_urls = re.findall(
-        r"""(?:src|href|fetch)\s*\(\s*["'](https?://[^"']+)|(?:src|href)\s*=\s*["'](https?://[^"']+)|url\(\s*["']?(https?://[^"')]+)""",
+        r"""(?:src|href|fetch)\s*\(\s*["'](https?://[^"']+)|(?:src|href)\s*=\s*["'](https?://[^"']+)|url\(\s*["']?(https?://[^"')]+)|@import\s+["'](https?://[^"']+)""",
         html,
         re.IGNORECASE,
     )
@@ -208,14 +219,17 @@ def _validate_html(raw: str) -> str:
     return html
 
 
-def _script_prompt(topic: dict) -> str:
+def _script_prompt(topic: dict, skill: str) -> str:
     facts = "\n".join(f"- {fact}" for fact in (topic.get("key_facts") or []))
+    facts_block = f"\nSeeded facts to incorporate if helpful:\n{facts}\n" if facts else ""
     return (
         f"Chapter / Source: {topic.get('chapter_ref', 'Library')}\n"
         f"Topic: {topic['title']}\n"
-        f"Core concept & intuition: {topic['concept_summary']}\n\n"
-        f"Concrete facts & mechanisms from the library to teach accurately:\n{facts}\n\n"
-        "Write an entertaining, hook-and-metaphor 3-to-4 beat teaching script now."
+        f"Core concept & intuition: {topic['concept_summary']}\n"
+        f"{facts_block}\n"
+        f"Selected animation skill: {skill}.\n"
+        "Extract 3-5 concrete key_facts and 1-2 cross-library faux_comments with verbatim receipts directly from the "
+        "library above, and write an entertaining hook-and-metaphor 3-to-4 beat GroundedReelScript now."
     )
 
 
@@ -239,50 +253,55 @@ def _html_prompt(topic: dict, title: str, scenes: list[dict]) -> str:
 
 # --- Generation ------------------------------------------------------------
 
-async def _prepare_uploads() -> None:
-    for doc in records.list_documents():
-        doc_id = doc["id"]
-        filename = doc["filename"]
-        path = records.get_source_path(filename)
-        if path is None:
-            continue
-        suffix = path.suffix.lower()
-        if suffix in corpus.IMAGE_EXTENSIONS:
-            continue
-        if suffix == ".pdf" and path.stat().st_size > PDF_DIRECT_UPLOAD_BYTES:
-            try:
-                size_mb = path.stat().st_size / (1024 * 1024)
-                logger.info("[library] Extracting text from %s (%.1f MB)...", filename, size_mb)
-                publish({"type": "library_progress", "stage": f"Extracting text from {filename} ({size_mb:.1f} MB)..."})
-                t0 = time.perf_counter()
-                filename = await asyncio.to_thread(records.convert_to_text, doc_id)
-                path = records.get_source_path(filename)
-                suffix = ".txt"
-                logger.info("[library] Extracted %s in %.1fs", filename, time.perf_counter() - t0)
-                publish({"type": "source_converted", "filename": filename})
-            except Exception as exc:
-                logger.warning("Local PDF extraction failed for %s (%s); trying provider upload", filename, exc)
-        if path is None:
-            continue
-        if suffix in corpus.TEXT_EXTENSIONS and path.stat().st_size <= corpus.INLINE_TEXT_BYTES:
-            continue
+async def _prepare_document(doc: dict) -> None:
+    doc_id = doc["id"]
+    filename = doc["filename"]
+    path = records.get_source_path(filename)
+    if path is None:
+        return
+    suffix = path.suffix.lower()
+    if suffix in corpus.IMAGE_EXTENSIONS:
+        return
+    if suffix == ".pdf" and path.stat().st_size > PDF_DIRECT_UPLOAD_BYTES:
         try:
-            logger.info("[library] Uploading %s to Savant Files API...", filename)
-            publish({"type": "library_progress", "stage": f"Uploading {filename} to Savant..."})
+            size_mb = path.stat().st_size / (1024 * 1024)
+            logger.info("[library] Extracting text from %s (%.1f MB)...", filename, size_mb)
+            publish({"type": "library_progress", "stage": f"Extracting text from {filename} ({size_mb:.1f} MB)..."})
             t0 = time.perf_counter()
+            filename = await asyncio.to_thread(records.convert_to_text, doc_id)
+            path = records.get_source_path(filename)
+            suffix = ".txt"
+            logger.info("[library] Extracted %s in %.1fs", filename, time.perf_counter() - t0)
+            publish({"type": "source_converted", "filename": filename})
+        except Exception as exc:
+            logger.warning("Local PDF extraction failed for %s (%s); trying provider upload", filename, exc)
+    if path is None:
+        return
+    if suffix in corpus.TEXT_EXTENSIONS and path.stat().st_size <= corpus.INLINE_TEXT_BYTES:
+        return
+    try:
+        logger.info("[library] Uploading %s to Savant Files API...", filename)
+        publish({"type": "library_progress", "stage": f"Uploading {filename} to Savant..."})
+        t0 = time.perf_counter()
+        await asyncio.to_thread(records.ensure_uploaded, doc_id)
+        logger.info("[library] Ready on Savant Files API: %s (%.1fs)", filename, time.perf_counter() - t0)
+    except (records.ProviderFileError, TimeoutError):
+        if suffix != ".pdf":
+            raise
+        logger.warning("Savant did not finish processing %s; extracting its text locally", filename)
+        publish({"type": "library_progress", "stage": f"Extracting text locally from {filename}..."})
+        converted = await asyncio.to_thread(records.convert_to_text, doc_id)
+        publish({"type": "source_converted", "filename": converted})
+        converted_path = records.get_source_path(converted)
+        if converted_path and converted_path.stat().st_size > corpus.INLINE_TEXT_BYTES:
+            logger.info("[library] Uploading extracted %s to Savant Files API...", converted)
             await asyncio.to_thread(records.ensure_uploaded, doc_id)
-            logger.info("[library] Ready on Savant Files API: %s (%.1fs)", filename, time.perf_counter() - t0)
-        except (records.ProviderFileError, TimeoutError):
-            if suffix != ".pdf":
-                raise
-            logger.warning("Savant did not finish processing %s; extracting its text locally", filename)
-            publish({"type": "library_progress", "stage": f"Extracting text locally from {filename}..."})
-            converted = await asyncio.to_thread(records.convert_to_text, doc_id)
-            publish({"type": "source_converted", "filename": converted})
-            converted_path = records.get_source_path(converted)
-            if converted_path and converted_path.stat().st_size > corpus.INLINE_TEXT_BYTES:
-                logger.info("[library] Uploading extracted %s to Savant Files API...", converted)
-                await asyncio.to_thread(records.ensure_uploaded, doc_id)
+
+
+async def _prepare_uploads() -> None:
+    docs = records.list_documents()
+    if docs:
+        await asyncio.gather(*(_prepare_document(doc) for doc in docs))
 
 
 async def sync_library() -> None:
@@ -298,19 +317,21 @@ async def sync_library() -> None:
         await _prepare_uploads()
         stats = records.library_stats()
         agent = agents.curriculum_agent(uuid.uuid4().hex[:8])
-        prompt, files, images = corpus.library_payload(CURRICULUM_TASK)
+        prompt, files, images = await asyncio.to_thread(corpus.library_payload, CURRICULUM_TASK)
         logger.info(
-            "[library] Mapping curriculum across full library (~%d text tokens, %d file(s), %d image(s))...",
+            "[library] Mapping curriculum outline across full library (~%d text tokens, %d file(s), %d image(s))...",
             stats["tokens"], len(files), len(images),
         )
-        publish({"type": "library_progress", "stage": "Reading whole library and mapping teaching topics..."})
+        publish({"type": "library_progress", "stage": "Reading whole library and mapping topic roadmap..."})
         run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label="curriculum"))
         result = run.content
-        if not isinstance(result, CurriculumPlan) or not result.topics:
+        if not isinstance(result, (CurriculumOutline, CurriculumPlan)) or not result.topics:
             raise ValueError("Savant returned no curriculum topics")
         for topic in result.topics:
-            if not topic.title.strip() or not topic.concept_summary.strip() or not topic.key_facts:
-                raise ValueError("A curriculum topic is missing title, summary, or key facts")
+            if not topic.title.strip() or not topic.concept_summary.strip():
+                raise ValueError("A curriculum topic is missing title or summary")
+            if isinstance(result, CurriculumPlan) and not getattr(topic, "key_facts", None):
+                raise ValueError("A curriculum topic is missing key facts")
         saved = records.replace_topics(
             [topic.model_dump() for topic in result.topics],
             initial_batch=initial_batch_size(),
@@ -353,23 +374,33 @@ async def generate_reel(topic_id: str) -> None:
     })
     try:
         agents.require_api_key()
+        base_prompt, files, images = await asyncio.to_thread(corpus.library_payload, _script_prompt(topic, skill))
         script_run = None
         script = None
         last_error: Exception | None = None
         for attempt in range(2):
             script_agent = agents.reel_script_agent(skill, topic_id)
-            prompt = _script_prompt(topic)
+            prompt = base_prompt
             if attempt:
-                prompt += "\n\nYour previous response was invalid. Return 3-4 beats, each with narration and visual_cue."
+                prompt += "\n\nYour previous response was invalid. Return 3-4 beats (each with narration and visual_cue) and concrete key_facts."
             async with _reel_semaphore:
-                attempt_run = await agents.with_backoff(lambda: _run_agent(script_agent, prompt, label=f"script {short}"))
+                attempt_run = await agents.with_backoff(
+                    lambda: _run_agent(script_agent, prompt, files=files, images=images, label=f"script {short}")
+                )
             try:
                 candidate = attempt_run.content
-                if not isinstance(candidate, ReelScript) or not candidate.beats:
+                if not isinstance(candidate, (GroundedReelScript, ReelScript)) or not candidate.beats:
                     raise ValueError("The reel script agent returned no beats")
                 valid_beats = [b for b in candidate.beats[:4] if b.narration.strip() and b.visual_cue.strip()]
                 if not valid_beats:
                     raise ValueError("Reel beats are missing narration or visual cues")
+                if isinstance(candidate, GroundedReelScript):
+                    key_facts = [fact.strip() for fact in (candidate.key_facts or []) if fact and fact.strip()] or list(topic.get("key_facts") or [])
+                    if not key_facts:
+                        raise ValueError("The reel script agent returned no key facts")
+                    faux_comments = [comment.model_dump() for comment in (candidate.faux_comments or [])] or list(topic.get("faux_comments") or [])
+                    records.set_topic_details(topic_id, key_facts, faux_comments)
+                    topic = {**topic, "key_facts": key_facts, "faux_comments": faux_comments}
                 script = candidate
                 script.beats = valid_beats
                 script_run = attempt_run
@@ -395,16 +426,33 @@ async def generate_reel(topic_id: str) -> None:
         html_run = None
         html = None
         last_error = None
-        for attempt in range(2):
+        for attempt in range(3):
             html_agent = agents.reel_html_agent(skill, topic_id)
             prompt = _html_prompt(topic, script.title.strip() or topic["title"], scenes)
             if attempt and last_error is not None:
-                prompt += f"\n\nYour previous HTML failed validation ({last_error}). Fix this and return complete raw HTML."
-            async with _reel_semaphore:
-                logger.info("[reel %s] Generating %s HTML (total %.1fs)...", short, skill, cursor)
+                prompt += (
+                    f"\n\nYour previous HTML failed validation ({last_error}). "
+                    "Fix this so EVERY beat renders visible, animated graphics in the safe center zone throughout its timestamp window, "
+                    "and return complete raw HTML."
+                )
+            primary_id = getattr(getattr(html_agent, "model", None), "id", "unknown")
+            fallback_cfg = getattr(html_agent, "fallback_config", None)
+            fallback_list = (
+                (getattr(fallback_cfg, "on_error", None) if fallback_cfg else None)
+                or getattr(html_agent, "fallback_models", None)
+                or []
+            )
+            fallback_ids = [getattr(m, "id", "?") for m in fallback_list]
+            async with _html_semaphore:
+                logger.info(
+                    "[reel %s] Generating %s HTML (total %.1fs, primary=%s, fallbacks=%s)...",
+                    short, skill, cursor, primary_id, ", ".join(fallback_ids) or "none",
+                )
                 attempt_run = await agents.with_backoff(lambda: _run_agent(html_agent, prompt, label=f"html {short} {skill}"))
             try:
-                html = _validate_html(str(attempt_run.content or ""))
+                candidate_html = _validate_html(str(attempt_run.content or ""))
+                await verifier.verify_scenes(candidate_html, scenes)
+                html = candidate_html
                 html_run = attempt_run
                 break
             except ValueError as exc:
@@ -425,6 +473,7 @@ async def generate_reel(topic_id: str) -> None:
             scenes,
             total_usage,
             html=html,
+            verified=True,
         )
         records.set_topic_status(topic_id, "ready")
         publish({
@@ -433,6 +482,11 @@ async def generate_reel(topic_id: str) -> None:
             "bundle_id": topic_id,
             "skill": skill,
         })
+        topics_now = records.list_topics()
+        if any(t["status"] in {"queued", "generating"} for t in topics_now):
+            ready_count = sum(1 for t in topics_now if t["status"] == "ready")
+            active_count = sum(1 for t in topics_now if t["status"] in {"queued", "generating", "ready"})
+            publish({"type": "library_progress", "stage": f"Generated {ready_count} of {active_count} queued reels..."})
     except Exception as exc:
         logger.exception("Reel generation failed for %s", topic_id)
         records.set_topic_status(topic_id, "failed", str(exc))
@@ -473,7 +527,7 @@ async def answer_doubt(bundle_id: str, question: str) -> tuple[str, dict | None]
         f'Viewer question about the reel "{bundle["title"]}" ({bundle.get("chapter_ref", "Library")}): {question}\n\n'
         "Answer directly from the full uploaded library above."
     )
-    prompt, files, images = corpus.library_payload(prompt)
+    prompt, files, images = await asyncio.to_thread(corpus.library_payload, prompt)
     run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label=f"doubt {bundle_id[:8]}"))
     return str(run.content or "").strip(), _usage(run)
 
@@ -488,7 +542,7 @@ async def answer_dm(thread_id: str, question: str) -> dict:
         f'{message["role"]}: {message["text"]}' for message in (thread.get("messages") or [])[-6:]
     )
     prompt = f"Recent conversation:\n{history}\n\nUser message: {question}" if history else f"User message: {question}"
-    prompt, files, images = corpus.library_payload(prompt)
+    prompt, files, images = await asyncio.to_thread(corpus.library_payload, prompt)
     agent = agents.dm_agent(thread_id)
     run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label=f"dm {thread_id[:8]}"))
     answer = str(run.content or "").strip()
@@ -507,6 +561,32 @@ def delete_document(doc_id: str) -> None:
             bundles.delete_bundle(topic["id"])
             records.delete_record(topic["id"])
         records.update_library_state(title="Study Library", status="idle", error=None, curriculum_usage=None)
+
+
+async def verify_and_retry_unverified() -> list[str]:
+    """Audit existing unverified bundles; discard broken reels from feed and retry generation."""
+    requeued: list[str] = []
+    for bundle in bundles._all_bundles():
+        if bundle.get("verified"):
+            continue
+        bundle_id = bundle["id"]
+        html = bundle.get("html") or ""
+        scenes = bundle.get("scenes") or []
+        try:
+            _validate_html(html)
+            await verifier.verify_scenes(html, scenes)
+            bundles.mark_verified(bundle_id)
+        except ValueError as exc:
+            logger.warning("Discarding unverified/broken bundle %s (%s): %s", bundle_id[:8], bundle.get("title"), exc)
+            bundles.delete_bundle(bundle_id)
+            publish({"type": "reel_failed", "topic_id": bundle_id, "error": str(exc)})
+            topic = records.get_topic(bundle_id)
+            if topic is not None:
+                records.set_topic_status(bundle_id, "queued")
+                records.set_library_status("generating")
+                schedule_topic(bundle_id)
+                requeued.append(bundle_id)
+    return requeued
 
 
 def recover_stale() -> None:

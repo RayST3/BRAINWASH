@@ -24,8 +24,16 @@ export default function Feed({ items, loading, muted, hasMoreTopics, onMoreReels
       },
       { root, threshold: 0.6 },
     );
-    root.querySelectorAll(".reel").forEach((element) => observer.observe(element));
-    return () => observer.disconnect();
+    const observeAll = () => {
+      root.querySelectorAll(".reel[data-id]").forEach((element) => observer.observe(element));
+    };
+    observeAll();
+    const mutation = new MutationObserver(observeAll);
+    mutation.observe(root, { childList: true });
+    return () => {
+      mutation.disconnect();
+      observer.disconnect();
+    };
   }, [items]);
 
   useEffect(() => {

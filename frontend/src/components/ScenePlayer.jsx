@@ -5,6 +5,8 @@ import Icon from "./Icons";
 export default function ScenePlayer({ bundle, bundleId, active, muted }) {
   const [sceneIndex, setSceneIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [readySize, setReadySize] = useState(false);
+  const containerRef = useRef(null);
   const iframeRef = useRef(null);
   const audioRef = useRef(null);
   const fillRef = useRef(null);
@@ -18,6 +20,25 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
       ? scene.start
       : bundle.scenes.slice(0, sceneIndex).reduce((sum, item) => sum + Math.max(1, Number(item.duration) || 10), 0))
     : 0;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !active) {
+      setReadySize(false);
+      return;
+    }
+    const update = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) setReadySize(true);
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      setReadySize(true);
+      return;
+    }
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [active]);
 
   useEffect(() => {
     setSceneIndex(0);
@@ -58,11 +79,18 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
   }, [active, playing, scene, total, beatStart]);
 
   const seekCurrent = () => {
-    iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
+    requestAnimationFrame(() => {
+      iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
+    });
   };
 
+  const frameHtml = continuous ? bundle.html : (scene?.html || "");
+
   return (
-    <div className="scene-player" onClick={() => setPlaying((value) => !value)}>
+    <div ref={containerRef} className="scene-player" onClick={() => setPlaying((value) => !value)}>
       <div className="progress-bars">
         {bundle.scenes.map((item, index) => (
           <span key={index} className={`progress-seg ${index < sceneIndex ? "done" : ""}`}>
@@ -70,14 +98,17 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
           </span>
         ))}
       </div>
-      <iframe
-        ref={iframeRef}
-        className="scene-frame"
-        title={continuous ? bundle.title : `scene ${sceneIndex + 1}`}
-        sandbox="allow-scripts"
-        srcDoc={continuous ? bundle.html : (scene?.html || "")}
-        onLoad={seekCurrent}
-      />
+      {active && readySize && (
+        <iframe
+          key={`${bundleId}-${continuous ? "full" : sceneIndex}`}
+          ref={iframeRef}
+          className="scene-frame"
+          title={continuous ? bundle.title : `scene ${sceneIndex + 1}`}
+          sandbox="allow-scripts"
+          srcDoc={frameHtml}
+          onLoad={seekCurrent}
+        />
+      )}
       <audio ref={audioRef} preload="auto" />
       {!playing && (
         <div className="play-indicator">
