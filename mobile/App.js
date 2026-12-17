@@ -39,6 +39,8 @@ const EVENT_TYPES = new Set([
   "reel_progress",
   "reel_ready",
   "reel_failed",
+  "topic_cancelled",
+  "generation_stopped",
   "library_ready",
   "library_failed",
   "comment_reply",
@@ -208,7 +210,7 @@ export default function App() {
         }));
         return;
       }
-      if (event.type === "reel_ready" || event.type === "reel_failed") {
+      if (event.type === "reel_ready" || event.type === "reel_failed" || event.type === "topic_cancelled") {
         if (event.type === "reel_ready") {
           clearBundleCache(event.bundle_id || event.topic_id);
         }
@@ -218,7 +220,7 @@ export default function App() {
           return next;
         });
       }
-      if (event.type === "library_ready" || event.type === "library_failed") {
+      if (event.type === "library_ready" || event.type === "library_failed" || event.type === "generation_stopped") {
         setLibraryProgress(EMPTY_PROGRESS);
         setPipelineStartedAt(0);
         setReelStages({});

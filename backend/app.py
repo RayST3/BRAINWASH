@@ -187,6 +187,11 @@ def _resolve_requested_skill(payload: StyleRequest | None) -> str | None:
     return chosen
 
 
+class TopicBatchRequest(BaseModel):
+    topic_ids: list[str] = Field(min_length=1, max_length=30)
+    skill: str | None = None
+
+
 @app.post("/api/library/more")
 async def generate_more_reels(payload: StyleRequest | None = None):
     chosen_skill = _resolve_requested_skill(payload)
@@ -197,7 +202,20 @@ async def generate_more_reels(payload: StyleRequest | None = None):
     return {"scheduled": scheduled, "skill": chosen_skill}
 
 
+@app.post("/api/library/stop")
+async def stop_library_generation():
+    pipeline.stop_generation()
+    return {"stopped": True, "library": _library_payload()}
+
+
 # --- Topics and reels ------------------------------------------------------
+
+@app.post("/api/topics/generate")
+async def generate_selected_topics(payload: TopicBatchRequest):
+    chosen_skill = _resolve_requested_skill(StyleRequest(skill=payload.skill))
+    scheduled = pipeline.schedule_topics(payload.topic_ids, skill=chosen_skill)
+    return {"scheduled": scheduled, "skill": chosen_skill}
+
 
 @app.post("/api/topics/{topic_id}/generate")
 @app.post("/api/topics/{topic_id}/retry")
@@ -217,6 +235,14 @@ async def generate_topic_reel(topic_id: str, payload: StyleRequest | None = None
     else:
         pipeline.schedule_topic(topic_id)
     return {"scheduled": True, "skill": chosen_skill}
+
+
+@app.post("/api/topics/{topic_id}/stop")
+async def stop_topic_reel(topic_id: str):
+    if records.get_topic(topic_id) is None:
+        raise HTTPException(404, "Topic not found")
+    pipeline.stop_topic(topic_id)
+    return {"stopped": True}
 
 
 @app.get("/api/feed")

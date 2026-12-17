@@ -149,15 +149,42 @@ export function streamPostSse(path, body, { onDelta, onDone, onError } = {}) {
   });
 }
 
+function uploadFormData(path, form) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", buildApiUrl(path), true);
+    xhr.onload = () => {
+      let body = null;
+      try {
+        body = xhr.responseText ? JSON.parse(xhr.responseText) : null;
+      } catch {
+        // keep fallback detail
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        resolve(body);
+        return;
+      }
+      reject(new Error(body?.detail || xhr.statusText || `HTTP ${xhr.status}`));
+    };
+    xhr.onerror = () => reject(new Error("Network request failed"));
+    xhr.ontimeout = () => reject(new Error("Upload timed out"));
+    xhr.send(form);
+  });
+}
+
 export const api = {
   feed: () => request("/api/feed"),
   skills: () => request("/api/skills"),
   library: () => request("/api/library"),
   deleteDocument: (id) => request(`/api/library/${id}`, { method: "DELETE" }),
   rebuildLibrary: () => request("/api/library/rebuild", { method: "POST" }),
+  stopGeneration: () => request("/api/library/stop", { method: "POST" }),
   moreReels: (skill) => request("/api/library/more", jsonPost(skill ? { skill } : {})),
+  generateTopics: (topicIds, skill) =>
+    request("/api/topics/generate", jsonPost(skill ? { topic_ids: topicIds, skill } : { topic_ids: topicIds })),
   generateTopic: (id, skill) => request(`/api/topics/${id}/generate`, jsonPost(skill ? { skill } : {})),
   retryTopic: (id, skill) => request(`/api/topics/${id}/retry`, jsonPost(skill ? { skill } : {})),
+  stopTopic: (id) => request(`/api/topics/${id}/stop`, { method: "POST" }),
   likeBundle: (id) => request(`/api/bundles/${id}/like`, { method: "POST" }),
   comments: (id) => request(`/api/bundles/${id}/comments`),
   ask: (id, question) => request(`/api/bundles/${id}/comments`, jsonPost({ question })),
@@ -182,13 +209,17 @@ export const api = {
   upload(pickedFiles) {
     const form = new FormData();
     for (const file of pickedFiles) {
-      form.append("files", {
-        uri: file.uri,
-        name: file.name || "document.pdf",
-        type: file.mimeType || "application/octet-stream",
-      });
+      if (file.file) {
+        form.append("files", file.file, file.name || file.file.name || "document.pdf");
+      } else {
+        form.append("files", {
+          uri: file.uri,
+          name: file.name || "document.pdf",
+          type: file.mimeType || "application/octet-stream",
+        });
+      }
     }
-    return request("/api/library", { method: "POST", body: form });
+    return uploadFormData("/api/library", form);
   },
   uploadUrl(url) {
     return request("/api/library/url", jsonPost({ url }));

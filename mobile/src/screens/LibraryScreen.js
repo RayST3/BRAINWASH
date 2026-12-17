@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Modal, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
+import { Alert, Modal, Platform, Pressable, ScrollView, StyleSheet, Text, View } from "react-native";
 import { api } from "../api/client";
 import Icon from "../components/Icons";
 import { COLORS, FONTS, kindColors, statusColors } from "../theme";
@@ -67,6 +67,8 @@ export default function LibraryScreen({
   const [section, setSection] = useState("overview");
   const [insightKind, setInsightKind] = useState("all");
   const [expandedId, setExpandedId] = useState("");
+  const [selectMode, setSelectMode] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
   const [stylePickerTarget, setStylePickerTarget] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
@@ -93,6 +95,41 @@ export default function LibraryScreen({
       setError(err.message);
     } finally {
       setBusyId("");
+    }
+  };
+
+  const confirmDeleteDoc = (doc) => {
+    const run = () => act(doc.id, () => api.deleteDocument(doc.id));
+    if (Platform.OS === "web") {
+      if (typeof window === "undefined" || window.confirm(`Remove "${doc.filename}" from your library?`)) {
+        run();
+      }
+      return;
+    }
+    Alert.alert("Remove document?", `Remove "${doc.filename}" from your library?`, [
+      { text: "Cancel", style: "cancel" },
+      { text: "Remove", style: "destructive", onPress: run },
+    ]);
+  };
+
+  const toggleSelected = (topicId) => {
+    setSelectedIds((prev) => (prev.includes(topicId) ? prev.filter((id) => id !== topicId) : [...prev, topicId]));
+  };
+
+  const runStyleChoice = (target, skillId) => {
+    setStylePickerTarget(null);
+    setExpandedId("");
+    if (target.mode === "batch") {
+      act("more", () => api.moreReels(skillId));
+    } else if (target.mode === "selected") {
+      const ids = [...target.topicIds];
+      setSelectMode(false);
+      setSelectedIds([]);
+      act("selected", () => api.generateTopics(ids, skillId));
+    } else if (target.mode === "retry") {
+      act(target.topicId, () => api.retryTopic(target.topicId, skillId));
+    } else {
+      act(target.topicId, () => api.generateTopic(target.topicId, skillId));
     }
   };
 
@@ -294,6 +331,14 @@ export default function LibraryScreen({
                       </Text>
                     </View>
                     <Text style={styles.timer}>{formatDuration(elapsedSec)}</Text>
+                    <Pressable
+                      style={[styles.stopBtn, busyId === "stop" && styles.disabled]}
+                      onPress={() => act("stop", () => api.stopGeneration())}
+                      disabled={busyId === "stop"}
+                      accessibilityLabel="Stop generation"
+                    >
+                      <Text style={styles.stopBtnText}>{busyId === "stop" ? "Stopping..." : "Stop"}</Text>
+                    </Pressable>
                   </View>
 
                   <View style={styles.stepsGrid}>
@@ -331,6 +376,15 @@ export default function LibraryScreen({
                           {t.title}
                         </Text>
                         <Text style={styles.liveChip}>{live?.stage || statusLabel(t.status)}</Text>
+                        <Pressable
+                          style={styles.stopMiniBtn}
+                          onPress={() => act(t.id, () => api.stopTopic(t.id))}
+                          disabled={busyId === t.id}
+                          accessibilityLabel={`Stop ${t.title}`}
+                          hitSlop={6}
+                        >
+                          <Text style={styles.stopMiniText}>×</Text>
+                        </Pressable>
                       </View>
                     );
                   })}
@@ -348,11 +402,14 @@ export default function LibraryScreen({
                     <View style={styles.sourceMeta}>
                       <Text style={styles.mutedSmall}>{docLabel(doc)}</Text>
                       <Pressable
-                        style={styles.iconBtnSmall}
-                        onPress={() => act(doc.id, () => api.deleteDocument(doc.id))}
+                        style={[styles.deleteDocBtn, busyId === doc.id && styles.disabled]}
+                        onPress={() => confirmDeleteDoc(doc)}
                         disabled={busyId === doc.id}
+                        accessibilityLabel={`Remove ${doc.filename}`}
+                        hitSlop={8}
                       >
-                        <Icon name="trash" size={14} color={COLORS.muted} />
+                        <Icon name="trash" size={14} color={COLORS.bad} />
+                        <Text style={styles.deleteDocText}>{busyId === doc.id ? "..." : "Remove"}</Text>
                       </Pressable>
                     </View>
                   </View>
@@ -427,21 +484,67 @@ export default function LibraryScreen({
 
           {topics.length > 0 && (
             <View style={styles.card}>
-              <View>
-                <Text style={styles.h2}>Topic Roadmap</Text>
-                <Text style={styles.muted}>{topics.length} teaching topics mapped across your library</Text>
+              <View style={styles.cardHead}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.h2}>Topic Roadmap</Text>
+                  <Text style={styles.muted}>{topics.length} teaching topics mapped across your library</Text>
+                </View>
+                <Pressable
+                  style={[styles.jumpBtn, selectMode && styles.selectToggleActive]}
+                  onPress={() => {
+                    setSelectMode((prev) => !prev);
+                    setSelectedIds([]);
+                  }}
+                >
+                  <Text style={[styles.jumpBtnText, selectMode && styles.selectToggleTextActive]}>
+                    {selectMode ? "Done" : "Choose"}
+                  </Text>
+                </Pressable>
               </View>
+
+              {selectMode && (
+                <View style={styles.selectBar}>
+                  <Text style={styles.mutedSmall}>
+                    {selectedIds.length
+                      ? `${selectedIds.length} topic${selectedIds.length === 1 ? "" : "s"} selected`
+                      : "Tap topics below to queue only what you want"}
+                  </Text>
+                  {selectedIds.length > 0 && (
+                    <Pressable
+                      style={[styles.topicPrimaryBtn, busyId === "selected" && styles.disabled]}
+                      onPress={() =>
+                        setStylePickerTarget({
+                          mode: "selected",
+                          topicIds: selectedIds,
+                          title: `Generate ${selectedIds.length} selected reel${selectedIds.length === 1 ? "" : "s"}`,
+                          currentSkill: "",
+                        })
+                      }
+                      disabled={busyId === "selected"}
+                    >
+                      <Text style={styles.topicPrimaryBtnText}>Generate ({selectedIds.length})</Text>
+                    </Pressable>
+                  )}
+                </View>
+              )}
 
               <View style={{ gap: 8 }}>
                 {topics.map((topic) => {
                   const live = reelStages[topic.id];
                   const stColors = statusColors(topic.status);
                   const isReady = topic.status === "ready";
+                  const isRunningTopic = topic.status === "queued" || topic.status === "generating";
                   const canTrigger = topic.status === "pending" || topic.status === "failed";
+                  const canSelect = !isRunningTopic;
+                  const isSelected = selectedIds.includes(topic.id);
                   const isBusy = busyId === topic.id;
                   const isExpanded = expandedId === topic.id;
 
                   const onPressRow = () => {
+                    if (selectMode) {
+                      if (canSelect) toggleSelected(topic.id);
+                      return;
+                    }
                     if (isReady) {
                       setExpandedId((prev) => (prev === topic.id ? "" : topic.id));
                     } else if (canTrigger && !isBusy) {
@@ -455,8 +558,13 @@ export default function LibraryScreen({
                   };
 
                   return (
-                    <View key={topic.id} style={styles.topicWrap}>
+                    <View key={topic.id} style={[styles.topicWrap, isSelected && styles.topicWrapSelected]}>
                       <Pressable style={styles.topicRow} onPress={onPressRow}>
+                        {selectMode && canSelect && (
+                          <View style={[styles.selectCheck, isSelected && styles.selectCheckActive]}>
+                            {isSelected && <Icon name="check" size={12} color={COLORS.accentText} filled />}
+                          </View>
+                        )}
                         <View style={styles.chapterTag}>
                           <Text style={styles.chapterTagText} numberOfLines={1}>
                             {topic.chapter_ref || "Topic"}
@@ -472,12 +580,23 @@ export default function LibraryScreen({
                         </View>
                         <View style={[styles.statusPill, { backgroundColor: stColors.bg }]}>
                           <Text style={[styles.statusText, { color: stColors.text }]} numberOfLines={1}>
-                            {live?.stage && (topic.status === "generating" || topic.status === "queued")
+                            {live?.stage && isRunningTopic
                               ? live.stage
                               : statusLabel(topic.status)}
                           </Text>
                         </View>
-                        {canTrigger && (
+                        {!selectMode && isRunningTopic && (
+                          <Pressable
+                            style={styles.stopMiniBtn}
+                            onPress={() => act(topic.id, () => api.stopTopic(topic.id))}
+                            disabled={isBusy}
+                            accessibilityLabel={`Stop ${topic.title}`}
+                            hitSlop={6}
+                          >
+                            <Text style={styles.stopMiniText}>×</Text>
+                          </Pressable>
+                        )}
+                        {!selectMode && canTrigger && (
                           <Pressable
                             style={styles.iconBtnSmall}
                             onPress={() =>
@@ -564,14 +683,7 @@ export default function LibraryScreen({
             <ScrollView showsVerticalScrollIndicator={false} contentContainerStyle={styles.pickerList}>
               <Pressable
                 style={[styles.styleOption, styles.styleOptionRandom]}
-                onPress={() => {
-                  const target = stylePickerTarget;
-                  setStylePickerTarget(null);
-                  setExpandedId("");
-                  if (target.mode === "batch") act("more", () => api.moreReels(null));
-                  else if (target.mode === "retry") act(target.topicId, () => api.retryTopic(target.topicId, null));
-                  else act(target.topicId, () => api.generateTopic(target.topicId, null));
-                }}
+                onPress={() => runStyleChoice(stylePickerTarget, null)}
               >
                 <Text style={styles.styleOptionTextBold}>Random (Surprise me)</Text>
                 <Text style={styles.mutedSmall}>Picks any available visual style</Text>
@@ -583,14 +695,7 @@ export default function LibraryScreen({
                   <Pressable
                     key={skill.id}
                     style={[styles.styleOption, current && styles.styleOptionCurrent]}
-                    onPress={() => {
-                      const target = stylePickerTarget;
-                      setStylePickerTarget(null);
-                      setExpandedId("");
-                      if (target.mode === "batch") act("more", () => api.moreReels(skill.id));
-                      else if (target.mode === "retry") act(target.topicId, () => api.retryTopic(target.topicId, skill.id));
-                      else act(target.topicId, () => api.generateTopic(target.topicId, skill.id));
-                    }}
+                    onPress={() => runStyleChoice(stylePickerTarget, skill.id)}
                   >
                     <Text style={styles.styleOptionText}>{skill.label}</Text>
                     {current && <Text style={styles.currentTag}>Current</Text>}
@@ -742,6 +847,26 @@ const styles = StyleSheet.create({
   activeRow: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 8 },
   activeTitle: { color: COLORS.text, fontFamily: FONTS.medium, fontSize: 12, flex: 1 },
   liveChip: { color: COLORS.cyan, fontFamily: FONTS.semibold, fontSize: 11 },
+  stopBtn: {
+    borderRadius: 999,
+    borderWidth: 1,
+    borderColor: "rgba(229, 115, 115, 0.45)",
+    backgroundColor: "rgba(229, 115, 115, 0.16)",
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+  },
+  stopBtnText: { color: COLORS.bad, fontFamily: FONTS.bold, fontSize: 11.5 },
+  stopMiniBtn: {
+    width: 26,
+    height: 26,
+    borderRadius: 13,
+    borderWidth: 1,
+    borderColor: "rgba(229, 115, 115, 0.4)",
+    backgroundColor: "rgba(229, 115, 115, 0.14)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  stopMiniText: { color: COLORS.bad, fontFamily: FONTS.bold, fontSize: 14, lineHeight: 16 },
   sourceList: { marginTop: 2 },
   sourceRow: {
     flexDirection: "row",
@@ -755,6 +880,18 @@ const styles = StyleSheet.create({
   sourceRowFirst: { borderTopWidth: 0 },
   sourceName: { color: COLORS.text, fontFamily: FONTS.medium, fontSize: 13, flex: 1 },
   sourceMeta: { flexDirection: "row", alignItems: "center", gap: 8 },
+  deleteDocBtn: {
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 4,
+    paddingHorizontal: 8,
+    paddingVertical: 5,
+    borderRadius: 8,
+    borderWidth: 1,
+    borderColor: "rgba(229, 115, 115, 0.35)",
+    backgroundColor: "rgba(229, 115, 115, 0.12)",
+  },
+  deleteDocText: { color: COLORS.bad, fontFamily: FONTS.semibold, fontSize: 11.5 },
   actionsRow: { flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 2 },
   secondaryBtn: {
     borderRadius: 12,
@@ -804,6 +941,37 @@ const styles = StyleSheet.create({
     borderWidth: 1,
     borderColor: COLORS.border,
     overflow: "hidden",
+  },
+  topicWrapSelected: {
+    borderColor: COLORS.accent,
+  },
+  selectToggleActive: {
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
+  },
+  selectToggleTextActive: {
+    color: COLORS.accentText,
+  },
+  selectBar: {
+    flexDirection: "row",
+    alignItems: "center",
+    justifyContent: "space-between",
+    gap: 8,
+    paddingVertical: 4,
+  },
+  selectCheck: {
+    width: 20,
+    height: 20,
+    borderRadius: 6,
+    borderWidth: 1,
+    borderColor: COLORS.borderStrong,
+    backgroundColor: COLORS.panel,
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  selectCheckActive: {
+    backgroundColor: COLORS.accent,
+    borderColor: COLORS.accent,
   },
   topicRow: {
     flexDirection: "row",

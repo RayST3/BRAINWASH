@@ -993,7 +993,74 @@ def test_push_registration_relay_and_pipeline_triggers(db, monkeypatch):
     assert [d["type"] for _, _, d in triggers] == ["comment_reply", "dm_reply"]
 
 
+def test_replace_topics_preserves_existing_feed_reels(db):
+    seed_library()
+    initial = records.replace_topics(
+        [make_topic(title="Keep Me").model_dump(), make_topic(title="Old Extra").model_dump()],
+        initial_batch=2,
+    )
+    keep_id, extra_id = initial[0]["id"], initial[1]["id"]
+    for t_id, title in [(keep_id, "Keep Me"), (extra_id, "Old Extra")]:
+        records.set_topic_skill(t_id, "graph")
+        records.set_topic_status(t_id, "ready")
+        bundles.save_bundle(
+            records.get_library_state(),
+            records.library_stats(),
+            {**records.get_topic(t_id), "skill": "graph"},
+            title,
+            [{"narration": "Line.", "start": 0.0, "duration": 2.0}],
+            html=VALID_HTML,
+            verified=True,
+        )
+
+    updated = records.replace_topics(
+        [make_topic(title="keep me").model_dump(), make_topic(title="Brand New").model_dump()],
+        initial_batch=1,
+    )
+    assert updated[0]["id"] == keep_id
+    assert updated[0]["status"] == "ready"
+    assert updated[1]["title"] == "Brand New"
+    assert updated[1]["status"] == "queued"
+    # Existing feed bundles (including topics omitted from the updated outline) are preserved.
+    feed_ids = {item["bundle_id"] for item in bundles.feed_items()}
+    assert feed_ids == {keep_id, extra_id}
 
 
+def test_stop_generation_and_selective_topic_batch_endpoints(db, monkeypatch):
+    seed_library()
+    topics = records.replace_topics(
+        [
+            make_topic(title="Topic One").model_dump(),
+            make_topic(title="Topic Two").model_dump(),
+            make_topic(title="Topic Three").model_dump(),
+        ],
+        initial_batch=1,
+    )
+    t1, t2, t3 = topics[0]["id"], topics[1]["id"], topics[2]["id"]
 
+    with TestClient(main.app) as client:
+        records.set_topic_status(t1, "generating")
+        records.set_library_status("generating")
+        stop_one = client.post(f"/api/topics/{t1}/stop")
+        assert stop_one.status_code == 200
+        assert records.get_topic(t1)["status"] == "pending"
+        assert records.get_library_state()["status"] == "idle"
+
+        records.set_topic_status(t1, "generating")
+        records.set_topic_status(t2, "queued")
+        records.set_library_status("generating")
+        stop_all = client.post("/api/library/stop")
+        assert stop_all.status_code == 200
+        assert records.get_topic(t1)["status"] == "pending"
+        assert records.get_topic(t2)["status"] == "pending"
+        assert records.get_library_state()["status"] == "idle"
+
+        scheduled = []
+        monkeypatch.setattr(pipeline, "schedule_topic", lambda tid, skill=None: scheduled.append((tid, skill)))
+        batch = client.post("/api/topics/generate", json={"topic_ids": [t2, t3], "skill": "vox"})
+        assert batch.status_code == 200
+        assert batch.json() == {"scheduled": [t2, t3], "skill": "vox"}
+        assert scheduled == [(t2, "vox"), (t3, "vox")]
+        assert records.get_topic(t2)["status"] == "queued"
+        assert records.get_topic(t3)["status"] == "queued"
 

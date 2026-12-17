@@ -36,11 +36,15 @@ export default function UploadSheet({ visible, onClose, onDone }) {
         ],
       });
       if (!res.canceled && res.assets?.length) {
-        setFiles(res.assets);
+        setFiles((prev) => [...prev, ...res.assets]);
       }
     } catch (err) {
       setError(err.message || "Could not open file picker");
     }
+  };
+
+  const removeFile = (index) => {
+    setFiles((prev) => prev.filter((_, idx) => idx !== index));
   };
 
   const submit = async () => {
@@ -98,6 +102,15 @@ export default function UploadSheet({ visible, onClose, onDone }) {
                   <Text style={styles.fileSize}>
                     {Math.max(1, Math.round((file.size || 1024) / 1024))} KB
                   </Text>
+                  <Pressable
+                    style={styles.removeFileBtn}
+                    onPress={() => removeFile(idx)}
+                    disabled={busy}
+                    accessibilityLabel={`Remove ${file.name}`}
+                    hitSlop={6}
+                  >
+                    <Text style={styles.removeFileText}>×</Text>
+                  </Pressable>
                 </View>
               ))}
             </ScrollView>
@@ -181,6 +194,17 @@ const styles = StyleSheet.create({
   fileRow: { flexDirection: "row", justifyContent: "space-between", alignItems: "center", paddingVertical: 4, gap: 10 },
   fileName: { color: COLORS.text, fontFamily: FONTS.medium, fontSize: 13, flex: 1 },
   fileSize: { color: COLORS.muted, fontFamily: FONTS.medium, fontSize: 12 },
+  removeFileBtn: {
+    width: 24,
+    height: 24,
+    borderRadius: 12,
+    borderWidth: 1,
+    borderColor: "rgba(229, 115, 115, 0.35)",
+    backgroundColor: "rgba(229, 115, 115, 0.12)",
+    alignItems: "center",
+    justifyContent: "center",
+  },
+  removeFileText: { color: COLORS.bad, fontFamily: FONTS.bold, fontSize: 14, lineHeight: 16 },
   divider: { flexDirection: "row", alignItems: "center", gap: 10 },
   line: { flex: 1, height: 1, backgroundColor: COLORS.border },
   orText: { color: COLORS.muted, fontFamily: FONTS.semibold, fontSize: 12 },

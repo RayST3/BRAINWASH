@@ -26,6 +26,8 @@ PDF_DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024
 _reel_semaphore = asyncio.Semaphore(4)
 _html_semaphore = asyncio.Semaphore(4)
 _tasks: set[asyncio.Task] = set()
+_library_task: asyncio.Task | None = None
+_topic_tasks: dict[str, asyncio.Task] = {}
 _subscribers: set[asyncio.Queue] = set()
 
 
@@ -61,11 +63,33 @@ def _spawn(coro) -> asyncio.Task:
 
 
 def schedule_library() -> None:
-    _spawn(sync_library())
+    global _library_task
+    if _library_task is not None and not _library_task.done():
+        _library_task.cancel()
+    task = _spawn(sync_library())
+    _library_task = task
+
+    def _clear(done_task: asyncio.Task) -> None:
+        global _library_task
+        if _library_task is done_task:
+            _library_task = None
+
+    task.add_done_callback(_clear)
 
 
-def schedule_topic(topic_id: str, skill: str | None = None) -> None:
-    _spawn(generate_reel(topic_id, skill=skill))
+def schedule_topic(topic_id: str, skill: str | None = None) -> asyncio.Task:
+    prior = _topic_tasks.get(topic_id)
+    if prior is not None and not prior.done():
+        prior.cancel()
+    task = _spawn(generate_reel(topic_id, skill=skill))
+    _topic_tasks[topic_id] = task
+
+    def _clear(done_task: asyncio.Task) -> None:
+        if _topic_tasks.get(topic_id) is done_task:
+            _topic_tasks.pop(topic_id, None)
+
+    task.add_done_callback(_clear)
+    return task
 
 
 def schedule_unverified_audit() -> None:
@@ -79,8 +103,57 @@ def schedule_batch(count: int = 4, skill: str | None = None) -> list[str]:
     records.set_library_status("generating")
     for topic in pending:
         records.set_topic_status(topic["id"], "queued")
-        _spawn(generate_reel(topic["id"], skill=skill))
+        schedule_topic(topic["id"], skill=skill)
     return [topic["id"] for topic in pending]
+
+
+def schedule_topics(topic_ids: list[str], skill: str | None = None) -> list[str]:
+    scheduled: list[str] = []
+    for topic_id in topic_ids:
+        topic = records.get_topic(topic_id)
+        if topic is None or topic["status"] in {"queued", "generating"}:
+            continue
+        if skill:
+            records.set_topic_skill(topic_id, skill)
+        records.set_topic_status(topic_id, "queued")
+        schedule_topic(topic_id, skill=skill)
+        scheduled.append(topic_id)
+    if scheduled:
+        records.set_library_status("generating")
+    return scheduled
+
+
+def stop_topic(topic_id: str) -> bool:
+    task = _topic_tasks.pop(topic_id, None)
+    if task is not None and not task.done():
+        task.cancel()
+    topic = records.get_topic(topic_id)
+    if topic is None:
+        return False
+    if topic["status"] in {"queued", "generating"}:
+        records.set_topic_status(topic_id, "pending", None)
+    publish({"type": "topic_cancelled", "topic_id": topic_id})
+    _refresh_library()
+    return True
+
+
+def stop_generation() -> None:
+    global _library_task
+    if _library_task is not None and not _library_task.done():
+        _library_task.cancel()
+    _library_task = None
+    for tid, task in list(_topic_tasks.items()):
+        if not task.done():
+            task.cancel()
+        _topic_tasks.pop(tid, None)
+    for topic in records.list_topics():
+        if topic["status"] in {"queued", "generating"}:
+            records.set_topic_status(topic["id"], "pending", None)
+    state = records.get_library_state()
+    if state["status"] in {"processing", "generating"}:
+        has_reels = any(t["status"] == "ready" for t in records.list_topics()) or bool(bundles.feed_items())
+        records.set_library_status("ready" if has_reels else "idle", None)
+    publish({"type": "generation_stopped"})
 
 
 # --- Helpers ---------------------------------------------------------------
@@ -400,6 +473,12 @@ async def sync_library() -> None:
             title=(result.library_title or "Study Library").strip()[:120],
             curriculum_usage=_usage(run),
         )
+    except asyncio.CancelledError:
+        state = records.get_library_state()
+        if state["status"] == "processing":
+            has_reels = any(t["status"] == "ready" for t in records.list_topics()) or bool(bundles.feed_items())
+            records.set_library_status("ready" if has_reels else "idle", None)
+        raise
     except Exception as exc:
         logger.exception("Library curriculum pass failed")
         records.set_library_status("failed", str(exc))
@@ -407,6 +486,9 @@ async def sync_library() -> None:
         return
 
     queued = [topic for topic in saved if topic["status"] == "queued"]
+    if not queued:
+        _refresh_library()
+        return
     logger.info("[library] Mapped %d topics; generating first %d reels...", len(saved), len(queued))
     records.set_library_status("generating")
     publish({
@@ -426,7 +508,8 @@ async def sync_library() -> None:
         f"{len(saved)} topics mapped — generating first {len(queued)} reels",
         {"type": "curriculum_ready"},
     )
-    await asyncio.gather(*(generate_reel(topic["id"]) for topic in queued))
+    tasks = [schedule_topic(topic["id"]) for topic in queued]
+    await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def generate_reel(topic_id: str, skill: str | None = None) -> None:
@@ -623,6 +706,11 @@ async def generate_reel(topic_id: str, skill: str | None = None) -> None:
                 "stage": f"Generating reels ({ready_count} of {active_count} ready)...",
                 "detail": f"{ready_count} of {active_count} reels ready",
             })
+    except asyncio.CancelledError:
+        current = records.get_topic(topic_id)
+        if current and current["status"] in {"queued", "generating"}:
+            records.set_topic_status(topic_id, "pending", None)
+        raise
     except Exception as exc:
         logger.exception("Reel generation failed for %s", topic_id)
         records.set_topic_status(topic_id, "failed", str(exc))
@@ -642,7 +730,7 @@ def _refresh_library() -> None:
     state = records.get_library_state()
     if state["status"] == "ready":
         return
-    if any(topic["status"] == "ready" for topic in topics):
+    if any(topic["status"] == "ready" for topic in topics) or bundles.feed_items():
         records.set_library_status("ready", None)
         publish({"type": "library_ready"})
         ready_total = sum(1 for topic in topics if topic["status"] == "ready")
@@ -651,7 +739,7 @@ def _refresh_library() -> None:
             f"{ready_total} reels ready in {state.get('title') or 'your library'}",
             {"type": "library_ready"},
         )
-    else:
+    elif any(topic["status"] == "failed" for topic in topics):
         records.set_library_status("failed", "All queued reels failed")
         publish({"type": "library_failed", "error": "All queued reels failed"})
         notifications.schedule_push(
@@ -659,6 +747,8 @@ def _refresh_library() -> None:
             "All queued reels failed",
             {"type": "library_failed"},
         )
+    else:
+        records.set_library_status("idle", None)
 
 
 # --- Doubts and DMs --------------------------------------------------------
