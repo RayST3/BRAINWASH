@@ -49,9 +49,9 @@ def _inline_assets(scene_html: str) -> str:
     return ASSET_PATTERN.sub(replace_url, out)
 
 
-def _scene_audio_uri(text: str) -> str | None:
+def _scene_audio_uri(text: str, voice: str | None = None) -> str | None:
     try:
-        wav = narration.synthesize(text)
+        wav = narration.synthesize(text, voice=voice)
     except Exception:
         return None
     if not wav:
@@ -93,13 +93,14 @@ def _inject_fit_stage(scene_html: str) -> str:
 def build_standalone_html(bundle: dict) -> str:
     scene_html = _inject_fit_stage(_inline_assets(bundle.get("html") or ""))
     scenes_payload = []
+    voice = bundle.get("voice") or None
     for scene in bundle.get("scenes") or []:
         text = str(scene.get("narration") or "")
         scenes_payload.append({
             "narration": text,
             "start": float(scene.get("start") or 0),
             "duration": max(1.0, float(scene.get("duration") or 5.0)),
-            "audio": _scene_audio_uri(text),
+            "audio": _scene_audio_uri(text, voice=voice),
         })
 
     title = html.escape(bundle.get("title") or "Savant Reel")

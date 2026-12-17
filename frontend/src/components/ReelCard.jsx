@@ -96,6 +96,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
       <div className="reel-top">
         <span className="kind-badge">{bundle.chapter_ref || "Topic"}</span>
         {bundle.skill && <span className="pack-chip">{titleCase(bundle.skill)}</span>}
+        {bundle.voice && <span className="pack-chip">{titleCase(bundle.voice.replaceAll("_", "-"))}</span>}
         <span className="pack-chip">{bundle.library_title}</span>
       </div>
 

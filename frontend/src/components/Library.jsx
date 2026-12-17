@@ -42,11 +42,13 @@ function libraryMeter(library) {
   return parts.join(" · ");
 }
 
-export default function Library({ library, feed = [], progress = {}, startedAt = 0, reelStages = {}, onRefresh, onJumpToReel, onUpload }) {
+export default function Library({ library, feed = [], skills = [], progress = {}, startedAt = 0, reelStages = {}, onRefresh, onJumpToReel, onUpload }) {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
   const [section, setSection] = useState("overview");
   const [insightKind, setInsightKind] = useState("all");
+  const [expandedId, setExpandedId] = useState("");
+  const [stylePickerTarget, setStylePickerTarget] = useState(null);
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const isWorking = library?.status === "processing" || library?.status === "generating";
@@ -299,7 +301,16 @@ export default function Library({ library, feed = [], progress = {}, startedAt =
 
           <footer className="pack-actions">
             {pendingCount > 0 && (
-              <button onClick={() => act("more", () => api.moreReels())} disabled={busyId === "more"}>
+              <button
+                onClick={() =>
+                  setStylePickerTarget({
+                    mode: "batch",
+                    title: `Generate next ${Math.min(4, pendingCount)} reels`,
+                    currentSkill: "",
+                  })
+                }
+                disabled={busyId === "more"}
+              >
                 Generate next {Math.min(4, pendingCount)} ({pendingCount} left)
               </button>
             )}
@@ -348,25 +359,93 @@ export default function Library({ library, feed = [], progress = {}, startedAt =
           <div className="insight-list" style={{ marginTop: 8 }}>
             {topics.map((topic) => {
               const live = reelStages[topic.id];
+              const isReady = topic.status === "ready";
+              const canTrigger = topic.status === "pending" || topic.status === "failed";
+              const isBusy = busyId === topic.id;
+              const isExpanded = expandedId === topic.id;
+
+              const triggerAction = () => {
+                if (isReady) {
+                  setExpandedId((prev) => (prev === topic.id ? "" : topic.id));
+                } else if (canTrigger && !isBusy) {
+                  setStylePickerTarget({
+                    mode: topic.status === "failed" ? "retry" : "generate",
+                    topicId: topic.id,
+                    title: topic.title,
+                    currentSkill: topic.skill || "",
+                  });
+                }
+              };
+
               return (
-                <div className="insight-row" key={topic.id}>
-                  <span className="kind-badge">{topic.chapter_ref || "Topic"}</span>
-                  <span className="insight-title">{topic.title}</span>
-                  <span className={`status status-${topic.status}`}>
-                    {live?.stage && (topic.status === "generating" || topic.status === "queued")
-                      ? live.stage
-                      : statusLabel(topic.status)}
-                  </span>
-                  {topic.skill && <span className="muted small">{topic.skill}</span>}
-                  {(topic.status === "pending" || topic.status === "failed") && (
-                    <button
-                      className="icon-btn"
-                      onClick={() => act(topic.id, () => (topic.status === "failed" ? api.retryTopic(topic.id) : api.generateTopic(topic.id)))}
-                      disabled={busyId === topic.id}
-                      aria-label={topic.status === "failed" ? "Retry reel" : "Generate reel"}
-                    >
-                      <Icon name={topic.status === "failed" ? "refresh" : "play"} size={15} />
-                    </button>
+                <div className="topic-item" key={topic.id}>
+                  <div
+                    className={`insight-row ${isReady || canTrigger ? "topic-row-tappable" : ""}`}
+                    onClick={isReady || canTrigger ? triggerAction : undefined}
+                    role={isReady || canTrigger ? "button" : undefined}
+                    tabIndex={isReady || canTrigger ? 0 : undefined}
+                    onKeyDown={
+                      isReady || canTrigger
+                        ? (e) => {
+                            if (e.key === "Enter" || e.key === " ") {
+                              e.preventDefault();
+                              triggerAction();
+                            }
+                          }
+                        : undefined
+                    }
+                  >
+                    <span className="kind-badge">{topic.chapter_ref || "Topic"}</span>
+                    <span className="insight-title">{topic.title}</span>
+                    <span className={`status status-${topic.status}`}>
+                      {live?.stage && (topic.status === "generating" || topic.status === "queued")
+                        ? live.stage
+                        : statusLabel(topic.status)}
+                    </span>
+                    {topic.skill && <span className="muted small">{topic.skill}</span>}
+                    {canTrigger && (
+                      <button
+                        className="icon-btn"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          triggerAction();
+                        }}
+                        disabled={isBusy}
+                        aria-label={topic.status === "failed" ? "Retry reel" : "Generate reel"}
+                      >
+                        <Icon name={topic.status === "failed" ? "refresh" : "play"} size={15} />
+                      </button>
+                    )}
+                  </div>
+
+                  {isReady && isExpanded && (
+                    <div className="topic-actions">
+                      <button className="topic-action-primary" onClick={() => onJumpToReel?.(topic.id)}>
+                        <Icon name="play" size={13} filled /> Watch
+                      </button>
+                      <button
+                        onClick={() => {
+                          setExpandedId("");
+                          act(topic.id, () => api.generateTopic(topic.id, topic.skill || null));
+                        }}
+                        disabled={isBusy}
+                      >
+                        <Icon name="refresh" size={13} /> Regenerate
+                      </button>
+                      <button
+                        onClick={() =>
+                          setStylePickerTarget({
+                            mode: "generate",
+                            topicId: topic.id,
+                            title: topic.title,
+                            currentSkill: topic.skill || "",
+                          })
+                        }
+                        disabled={isBusy}
+                      >
+                        Change style
+                      </button>
+                    </div>
                   )}
                 </div>
               );
@@ -375,6 +454,60 @@ export default function Library({ library, feed = [], progress = {}, startedAt =
         </article>
       )}
       </>
+      )}
+
+      {stylePickerTarget && (
+        <div className="sheet-backdrop" onClick={() => setStylePickerTarget(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <header className="sheet-header">
+              <div>
+                <p className="muted small" style={{ margin: "0 0 4px" }}>
+                  Choose animation style
+                </p>
+                <h2>{stylePickerTarget.title}</h2>
+              </div>
+              <button className="icon-btn" onClick={() => setStylePickerTarget(null)} aria-label="Close style picker">x</button>
+            </header>
+
+            <div className="style-picker-list">
+              <button
+                className="style-option random"
+                onClick={() => {
+                  const target = stylePickerTarget;
+                  setStylePickerTarget(null);
+                  setExpandedId("");
+                  if (target.mode === "batch") act("more", () => api.moreReels(null));
+                  else if (target.mode === "retry") act(target.topicId, () => api.retryTopic(target.topicId, null));
+                  else act(target.topicId, () => api.generateTopic(target.topicId, null));
+                }}
+              >
+                <strong>Random (Surprise me)</strong>
+                <span className="muted small">Pick any visual style</span>
+              </button>
+
+              {skills.map((skill) => {
+                const current = stylePickerTarget.currentSkill === skill.id;
+                return (
+                  <button
+                    key={skill.id}
+                    className={`style-option ${current ? "current" : ""}`}
+                    onClick={() => {
+                      const target = stylePickerTarget;
+                      setStylePickerTarget(null);
+                      setExpandedId("");
+                      if (target.mode === "batch") act("more", () => api.moreReels(skill.id));
+                      else if (target.mode === "retry") act(target.topicId, () => api.retryTopic(target.topicId, skill.id));
+                      else act(target.topicId, () => api.generateTopic(target.topicId, skill.id));
+                    }}
+                  >
+                    <span>{skill.label}</span>
+                    {current && <span className="small" style={{ color: "var(--ok)" }}>Current</span>}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+        </div>
       )}
     </div>
   );

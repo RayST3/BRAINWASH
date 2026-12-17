@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { api } from "../api";
+import { api, resolveAnimationAssetUrls } from "../api";
 import Icon from "./Icons";
 
 export default function ScenePlayer({ bundle, bundleId, active, muted }) {
@@ -108,7 +108,7 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
     });
   };
 
-  const frameHtml = withFitStage(continuous ? bundle.html : (scene?.html || ""));
+  const frameHtml = withFitStage(resolveAnimationAssetUrls(continuous ? bundle.html : (scene?.html || "")));
 
   return (
     <div ref={containerRef} className="scene-player" onClick={() => setPlaying((value) => !value)}>

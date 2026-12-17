@@ -1,0 +1,67 @@
+import { describe, expect, it, vi } from "vitest";
+
+vi.mock("@react-native-async-storage/async-storage", () => ({
+  default: { getItem: vi.fn(), setItem: vi.fn(), removeItem: vi.fn() },
+}));
+vi.mock("react-native", () => ({
+  AppState: { addEventListener: () => ({ remove: () => {} }) },
+}));
+vi.mock("expo-file-system", () => ({ File: class {}, Paths: { cache: "" } }));
+vi.mock("expo-sharing", () => ({ isAvailableAsync: async () => false, shareAsync: async () => {} }));
+
+import { inlineAnimationScripts, referencedVendorScripts, resolveAnimationAssetUrls } from "./api/client";
+import { buildApiUrl, normalizeBaseUrl } from "./api/config";
+import { parseSseBuffer } from "./api/events";
+import { collectInsights, computeCacheStats, formatCount, slugifyFilename } from "./utils";
+
+describe("mobile pure helpers", () => {
+  it("normalizes LAN and HTTPS backend URLs", () => {
+    expect(normalizeBaseUrl("192.168.1.42:8000/")).toBe("http://192.168.1.42:8000");
+    expect(normalizeBaseUrl("https://api.savant.dev///")).toBe("https://api.savant.dev");
+    expect(buildApiUrl("/api/health", "192.168.1.42:8000")).toBe("http://192.168.1.42:8000/api/health");
+  });
+
+  it("rewrites animation asset paths for mobile WebView HTML", () => {
+    const html = '<script src="/api/animation-assets/gsap.min.js"></script>';
+    expect(resolveAnimationAssetUrls(html, "http://192.168.1.42:8000")).toBe(
+      '<script src="http://192.168.1.42:8000/api/animation-assets/gsap.min.js"></script>',
+    );
+  });
+
+  it("parses incremental SSE chunks and preserves partial trailing frames", () => {
+    const chunk1 = ': keepalive\n\ndata: {"type":"library_progress","stage":"Reading"}\n\ndata: {"type":"reel_st';
+    const r1 = parseSseBuffer(chunk1);
+    expect(r1.events).toEqual([{ type: "library_progress", stage: "Reading" }]);
+    expect(r1.remainder).toBe('data: {"type":"reel_st');
+
+    const chunk2 = 'arted","topic_id":"t1"}\n\n';
+    const r2 = parseSseBuffer(r1.remainder + chunk2);
+    expect(r2.events).toEqual([{ type: "reel_started", topic_id: "t1" }]);
+    expect(r2.remainder).toBe("");
+  });
+
+  it("computes cache stats, insights, and safe export filenames", () => {
+    expect(formatCount(2_600_000)).toBe("2.6M");
+    expect(slugifyFilename("Nyquist Theorem & Aliasing!")).toBe("nyquist-theorem-aliasing.html");
+    const stats = computeCacheStats({
+      curriculum_usage: { input_tokens: 900_000, cache_read_tokens: 0 },
+      cache_stats: { input_tokens: 1_000_000, cache_read_tokens: 920_000 },
+    });
+    expect(stats.cachePct).toBe(92);
+    const insights = collectInsights([
+      { bundle_id: "b1", title: "Clock", faux_comments: [{ author: "@s", kind: "gap", text: "Missing" }] },
+    ]);
+    expect(insights).toHaveLength(1);
+    expect(insights[0].kind).toBe("gap");
+  });
+
+  it("extracts and inlines vendored GSAP/Three scripts for WebView playback", () => {
+    const html = '<script src="/api/animation-assets/gsap.min.js"></script><script src="http://192.168.1.5:8000/api/animation-assets/three.min.js"></script>';
+    expect(referencedVendorScripts(html)).toEqual(["gsap.min.js", "three.min.js"]);
+    const out = inlineAnimationScripts(html, {
+      "gsap.min.js": "window.gsap={};</script>",
+      "three.min.js": "window.THREE={};",
+    });
+    expect(out).toBe("<script>window.gsap={};<\\/script></script><script>window.THREE={};</script>");
+  });
+});

@@ -77,7 +77,7 @@ export default function Icon({ name, size = 20, filled = false }) {
       viewBox="0 0 24 24"
       fill={filled && name === "play" ? "currentColor" : "none"}
       stroke="currentColor"
-      strokeWidth={filled && name === "check" ? "2.4" : "1.65"}
+      strokeWidth={filled && name === "check" ? "2.1" : "1.5"}
       strokeLinecap="round"
       strokeLinejoin="round"
       aria-hidden="true"

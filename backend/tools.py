@@ -11,6 +11,7 @@ from . import narration
 BACKEND = Path(__file__).resolve().parent
 ROOT = BACKEND.parent
 SKILLS_DIR = BACKEND / "skills"
+VENDOR_DIR = BACKEND / "vendor"
 EXCLUDED_SKILLS = {"zach-3d-films"}
 
 FONT_ALIASES = {
@@ -40,6 +41,11 @@ def animation_skills() -> Skills:
     return Skills(loaders=[LocalSkills(str(SKILLS_DIR))])
 
 
+def _vendor_asset(filename: str, fallback: Path) -> Path:
+    vendored = VENDOR_DIR / filename
+    return vendored if vendored.is_file() else fallback
+
+
 def animation_assets() -> dict[str, Path]:
     fonts = [
         * (SKILLS_DIR / "kit" / "fonts").glob("*.woff2"),
@@ -49,9 +55,9 @@ def animation_assets() -> dict[str, Path]:
     for alias, target in FONT_ALIASES.items():
         if target in assets and alias not in assets:
             assets[alias] = assets[target]
-    assets["gsap.min.js"] = ROOT / "frontend" / "node_modules" / "gsap" / "dist" / "gsap.min.js"
-    assets["three.min.js"] = ROOT / "frontend" / "node_modules" / "three" / "build" / "three.min.js"
-    assets["three.module.js"] = ROOT / "frontend" / "node_modules" / "three" / "build" / "three.module.js"
+    assets["gsap.min.js"] = _vendor_asset("gsap.min.js", ROOT / "frontend" / "node_modules" / "gsap" / "dist" / "gsap.min.js")
+    assets["three.min.js"] = _vendor_asset("three.min.js", ROOT / "frontend" / "node_modules" / "three" / "build" / "three.min.js")
+    assets["three.module.js"] = _vendor_asset("three.module.js", ROOT / "frontend" / "node_modules" / "three" / "build" / "three.module.js")
     return assets
 
 
@@ -97,8 +103,9 @@ def skill_brief(skill: str) -> str:
 class VideoTools(Toolkit):
     """Tools a video agent uses while writing a scene bundle."""
 
-    def __init__(self, chapter_id: str, **kwargs):
+    def __init__(self, chapter_id: str, voice: str | None = None, **kwargs):
         self.chapter_id = chapter_id
+        self.voice = voice
         super().__init__(
             name="video_tools",
             tools=[self.list_animation_assets, self.narrate],
@@ -121,5 +128,5 @@ class VideoTools(Toolkit):
         Returns:
             A short string with duration_seconds and the estimated word count.
         """
-        wav = narration.synthesize(text)
+        wav = narration.synthesize(text, voice=self.voice)
         return f"duration_seconds={narration.wav_duration(wav):.2f} words={len(text.split())}"

@@ -67,17 +67,6 @@ app = FastAPI(title="Savant Feed", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts())
 
 
-@app.middleware("http")
-async def check_origin(request: Request, call_next):
-    origin = request.headers.get("origin")
-    allowed = _allowed_origins()
-    if origin and origin != "null" and "*" not in allowed and origin.rstrip("/") not in allowed:
-        return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
-    if origin == "null" and not request.url.path.startswith("/api/animation-assets/"):
-        return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
-    return await call_next(request)
-
-
 @app.get("/api/health")
 def health():
     return {"ok": True}
@@ -100,7 +89,7 @@ def animation_asset(filename: str):
     if path is None:
         raise HTTPException(404, "Animation asset not found")
     if not path.is_file():
-        raise HTTPException(503, "Animation asset unavailable; install the frontend dependencies")
+        raise HTTPException(503, "Animation asset unavailable in backend/vendor")
     return FileResponse(path, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400"})
 
 
@@ -185,26 +174,49 @@ async def rebuild_library():
     return {"scheduled": True}
 
 
+class StyleRequest(BaseModel):
+    skill: str | None = None
+
+
+def _resolve_requested_skill(payload: StyleRequest | None) -> str | None:
+    chosen = (payload.skill or "").strip() if payload else ""
+    if not chosen:
+        return None
+    if chosen not in set(tools.available_skills()):
+        raise HTTPException(400, f"Unknown animation style: {chosen}")
+    return chosen
+
+
 @app.post("/api/library/more")
-async def generate_more_reels():
-    scheduled = pipeline.schedule_batch(pipeline.initial_batch_size())
-    return {"scheduled": scheduled}
+async def generate_more_reels(payload: StyleRequest | None = None):
+    chosen_skill = _resolve_requested_skill(payload)
+    if chosen_skill:
+        scheduled = pipeline.schedule_batch(pipeline.initial_batch_size(), skill=chosen_skill)
+    else:
+        scheduled = pipeline.schedule_batch(pipeline.initial_batch_size())
+    return {"scheduled": scheduled, "skill": chosen_skill}
 
 
 # --- Topics and reels ------------------------------------------------------
 
 @app.post("/api/topics/{topic_id}/generate")
 @app.post("/api/topics/{topic_id}/retry")
-async def generate_topic_reel(topic_id: str):
+async def generate_topic_reel(topic_id: str, payload: StyleRequest | None = None):
     topic = records.get_topic(topic_id)
     if topic is None:
         raise HTTPException(404, "Topic not found")
     if topic["status"] in {"generating", "queued"}:
         raise HTTPException(409, "This reel is already generating")
+    chosen_skill = _resolve_requested_skill(payload)
+    if chosen_skill:
+        records.set_topic_skill(topic_id, chosen_skill)
     records.set_topic_status(topic_id, "queued")
     records.set_library_status("generating")
-    pipeline.schedule_topic(topic_id)
-    return {"scheduled": True}
+    if chosen_skill:
+        pipeline.schedule_topic(topic_id, skill=chosen_skill)
+    else:
+        pipeline.schedule_topic(topic_id)
+    return {"scheduled": True, "skill": chosen_skill}
 
 
 @app.get("/api/feed")
@@ -252,7 +264,7 @@ def scene_audio(bundle_id: str, scene_index: int):
     if scene_index < 0 or scene_index >= len(bundle["scenes"]):
         raise HTTPException(404, "Scene not found")
     try:
-        audio = narration.synthesize(bundle["scenes"][scene_index]["narration"])
+        audio = narration.synthesize(bundle["scenes"][scene_index]["narration"], voice=bundle.get("voice") or None)
     except Exception as exc:
         logger.exception("Pocket TTS narration failed")
         raise HTTPException(503, "Pocket TTS narration failed; check the server logs and model setup") from exc
@@ -274,6 +286,41 @@ def list_comments(bundle_id: str):
     }
 
 
+def _stream_answer_sse(worker_factory):
+    """Run an async QA task decoupled from HTTP disconnect and stream SSE token events."""
+    queue: asyncio.Queue[dict | None] = asyncio.Queue()
+
+    async def runner():
+        try:
+            await queue.put({"type": "start"})
+            payload = await worker_factory(lambda delta: queue.put_nowait({"type": "delta", "delta": delta}))
+            await queue.put({"type": "done", **payload})
+        except Exception as exc:
+            logger.exception("Streaming QA failed")
+            await queue.put({"type": "error", "detail": str(exc)})
+        finally:
+            await queue.put(None)
+
+    asyncio.create_task(runner())
+
+    async def event_gen():
+        while True:
+            try:
+                event = await asyncio.wait_for(queue.get(), timeout=15)
+            except asyncio.TimeoutError:
+                yield ": keepalive\n\n"
+                continue
+            if event is None:
+                break
+            yield f"data: {json.dumps(event, ensure_ascii=True)}\n\n"
+
+    return StreamingResponse(
+        event_gen(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/api/bundles/{bundle_id}/comments")
 async def ask_doubt(bundle_id: str, payload: CommentRequest):
     if bundles.get_bundle(bundle_id) is None:
@@ -284,6 +331,20 @@ async def ask_doubt(bundle_id: str, payload: CommentRequest):
         logger.exception("Doubt answering failed")
         raise HTTPException(502, f"Savant could not answer: {exc}") from exc
     return bundles.add_comment(bundle_id, payload.question.strip(), answer, usage)
+
+
+@app.post("/api/bundles/{bundle_id}/comments/stream")
+async def ask_doubt_stream(bundle_id: str, payload: CommentRequest):
+    if bundles.get_bundle(bundle_id) is None:
+        raise HTTPException(404, "Bundle not found")
+    question = payload.question.strip()
+
+    async def work(on_delta):
+        answer, usage = await pipeline.answer_doubt(bundle_id, question, on_delta=on_delta)
+        comment = bundles.add_comment(bundle_id, question, answer, usage)
+        return {"comment": comment}
+
+    return _stream_answer_sse(work)
 
 
 # --- DMs -------------------------------------------------------------------
@@ -330,6 +391,19 @@ async def send_dm(thread_id: str, payload: DmMessageRequest):
         raise HTTPException(502, f"Savant could not answer: {exc}") from exc
 
 
+@app.post("/api/dms/{thread_id}/messages/stream")
+async def send_dm_stream(thread_id: str, payload: DmMessageRequest):
+    if records.get_dm(thread_id) is None:
+        raise HTTPException(404, "Thread not found")
+    question = payload.question.strip()
+
+    async def work(on_delta):
+        message = await pipeline.answer_dm(thread_id, question, on_delta=on_delta)
+        return {"message": message}
+
+    return _stream_answer_sse(work)
+
+
 # --- Live events -----------------------------------------------------------
 
 @app.get("/api/events")
@@ -358,13 +432,13 @@ async def events(request: Request):
     )
 
 
-dist = ROOT / "frontend" / "dist"
-if dist.exists():
-    app.frontend("/", directory=str(dist), fallback="index.html", check_dir=False)
-
-    @app.get("/", include_in_schema=False)
-    def frontend_index():
-        return FileResponse(dist / "index.html")
+@app.get("/", include_in_schema=False)
+def api_root():
+    return {
+        "service": "savant-feed-api",
+        "ok": True,
+        "health": "/api/health",
+    }
 
 
 agent_os = AgentOS(
@@ -373,6 +447,41 @@ agent_os = AgentOS(
     base_app=app,
     db=agents.database(),
     agents=agents.registered_agents(),
+    cors_allowed_origins=["*"],
     on_route_conflict="preserve_base_app",
 )
 app = agent_os.get_app()
+
+
+def _cors_headers(origin: str, allowed: set[str], request_headers: str = "") -> dict[str, str]:
+    allow_origin = "*" if "*" in allowed else origin
+    headers = {
+        "Access-Control-Allow-Origin": allow_origin,
+        "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+        "Access-Control-Allow-Headers": request_headers or "Content-Type, Authorization",
+        "Access-Control-Expose-Headers": "Content-Disposition",
+    }
+    if allow_origin != "*":
+        headers["Vary"] = "Origin"
+    return headers
+
+
+@app.middleware("http")
+async def check_origin(request: Request, call_next):
+    origin = request.headers.get("origin")
+    allowed = _allowed_origins()
+    if origin == "null":
+        if request.url.path.startswith("/api/animation-assets/") or request.url.path.endswith("/audio"):
+            return await call_next(request)
+        return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
+    normalized = origin.rstrip("/") if origin else ""
+    if origin and "*" not in allowed and normalized not in allowed:
+        return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
+    if request.method == "OPTIONS" and origin:
+        req_headers = request.headers.get("access-control-request-headers", "")
+        return Response(status_code=204, headers=_cors_headers(origin, allowed, req_headers))
+    response = await call_next(request)
+    if origin:
+        for key, value in _cors_headers(origin, allowed).items():
+            response.headers[key] = value
+    return response

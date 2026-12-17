@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { api, subscribeEvents } from "./api";
+import { api, clearBundleCache, subscribeEvents } from "./api";
 import Dms from "./components/Dms";
 import Feed from "./components/Feed";
 import Icon from "./components/Icons";
@@ -101,6 +101,9 @@ export default function App() {
           return;
         }
         if (event.type === "reel_ready" || event.type === "reel_failed") {
+          if (event.type === "reel_ready") {
+            clearBundleCache(event.bundle_id || event.topic_id);
+          }
           setReelStages((prev) => {
             const next = { ...prev };
             delete next[event.topic_id];
@@ -154,11 +157,14 @@ export default function App() {
             onUpload={() => setUploadOpen(true)}
           />
         )}
-        {tab === "dms" && <Dms />}
+        <div style={{ display: tab === "dms" ? "contents" : "none" }}>
+          <Dms />
+        </div>
         {tab === "library" && (
           <Library
             library={library}
             feed={feed}
+            skills={skills}
             progress={libraryProgress}
             startedAt={pipelineStartedAt}
             reelStages={reelStages}

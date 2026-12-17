@@ -16,12 +16,17 @@ Built with [Agno](https://docs.agno.com) and AgentOS:
 
 ## Setup
 
-Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js and pnpm for the frontend.
+The project is split into three decoupled apps:
+- `backend/`: standalone FastAPI + AgentOS API (with vendored `gsap`/`three` assets in `backend/vendor/`).
+- `frontend/`: standalone Vite + React web client (`VITE_API_BASE_URL`).
+- `mobile/`: pure `#000000` AMOLED **Expo Go** app for Android and iOS.
+
+### 1. Backend API (`backend/`)
+
+Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/).
 
 ```powershell
 uv sync --group dev
-pnpm --dir frontend install
-pnpm --dir frontend build
 ```
 
 Configure `.env` (see [.env.example](.env.example)):
@@ -29,15 +34,32 @@ Configure `.env` (see [.env.example](.env.example)):
 - `GOOGLE_API_KEY` or `GEMINI_API_KEY` (recommended — powers `gemini-4-hydrogen` and `gemini-3.8-flash` for HTML reel rendering)
 - `GROQ_API_KEY` (optional fallback — powers `qwen/qwen3.8-27b`)
 - `GITHUB_ACCESS_TOKEN` (optional — enables `GithubTools` for inspecting GitHub repo URLs)
-- `ALLOWED_HOSTS`, `ALLOWED_ORIGINS` (optional comma-separated hosts/origins, or `*`, when exposing via a tunnel or public domain)
+- `ALLOWED_HOSTS`, `ALLOWED_ORIGINS` (set `*` or explicit LAN/origin URLs when connecting from a separate web origin or phone)
 
-Run the server:
+Run the API server:
 
 ```powershell
-uv run --env-file .env uvicorn backend.main:app --host 127.0.0.1 --port 8000
+uv run --env-file .env uvicorn backend.main:app --host 0.0.0.0 --port 8000
 ```
 
-Open `http://127.0.0.1:8000`.
+### 2. Standalone Web Client (`frontend/`)
+
+```powershell
+pnpm --dir frontend install
+pnpm --dir frontend dev
+```
+
+Open `http://127.0.0.1:5173`. For standalone production builds pointing to a remote API, set `VITE_API_BASE_URL` (see [frontend/.env.example](frontend/.env.example)) and run `pnpm --dir frontend build`.
+
+### 3. Mobile App on Phone (`mobile/` via Expo Go)
+
+```powershell
+cd mobile
+npm install
+npx expo start
+```
+
+Scan the QR code in **Expo Go** on Android or iOS, then open the **You** tab -> **Backend Server URL** (e.g. `http://<YOUR-LAN-IP>:8000` or your HTTPS tunnel URL) and tap **Save & Test Ping**.
 
 ## API
 

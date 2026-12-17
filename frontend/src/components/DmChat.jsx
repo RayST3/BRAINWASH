@@ -8,6 +8,7 @@ export default function DmChat({ threadId, onBack }) {
   const [thread, setThread] = useState(null);
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
+  const [streamText, setStreamText] = useState("");
   const [error, setError] = useState("");
   const listRef = useRef(null);
 
@@ -18,7 +19,7 @@ export default function DmChat({ threadId, onBack }) {
   useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
-  }, [thread?.messages?.length, busy]);
+  }, [thread?.messages?.length, streamText, busy]);
 
   const send = async (event) => {
     event.preventDefault();
@@ -26,18 +27,31 @@ export default function DmChat({ threadId, onBack }) {
     if (!question || busy) return;
     setText("");
     setBusy(true);
+    setStreamText("");
     setError("");
     setThread((current) => ({
       ...current,
       messages: [...(current.messages || []), { role: "user", text: question }],
     }));
     try {
-      const reply = await api.sendDm(threadId, question);
+      let accumulated = "";
+      const done = await api.sendDmStream(threadId, question, {
+        onDelta: (delta) => {
+          accumulated += delta;
+          setStreamText(accumulated);
+        },
+      });
+      const reply = done?.message || {};
       setThread((current) => ({
         ...current,
-        messages: [...(current.messages || []), { role: "assistant", text: reply.answer, usage: reply.usage }],
+        messages: [
+          ...(current.messages || []),
+          { role: "assistant", text: reply.answer || accumulated, usage: reply.usage },
+        ],
       }));
+      setStreamText("");
     } catch (err) {
+      setStreamText("");
       setError(err.message);
     } finally {
       setBusy(false);
@@ -68,7 +82,9 @@ export default function DmChat({ threadId, onBack }) {
         ))}
         {busy && (
           <div className="bubble-row assistant">
-            <div className="bubble typing">Savant is reading your library...</div>
+            <div className="bubble typing">
+              {streamText ? <MarkdownText text={`${streamText} ▍`} /> : "Savant is reading your library..."}
+            </div>
           </div>
         )}
         {error && <p className="error">{error}</p>}
@@ -78,7 +94,7 @@ export default function DmChat({ threadId, onBack }) {
         <input
           value={text}
           onChange={(event) => setText(event.target.value)}
-          placeholder="Message Savant..."
+          placeholder="Message Savant"
           maxLength={4000}
         />
         <button type="submit" disabled={busy || !text.trim()} aria-label="Send">
