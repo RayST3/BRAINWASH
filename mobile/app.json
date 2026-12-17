@@ -1,7 +1,7 @@
 {
   "expo": {
-    "name": "Savant Feed",
-    "slug": "savant-feed",
+    "name": "BRAINWASH",
+    "slug": "brainwash",
     "version": "1.0.0",
     "orientation": "portrait",
     "userInterfaceStyle": "dark",
@@ -17,7 +17,7 @@
       "backgroundColor": "#000000"
     },
     "android": {
-      "package": "com.savant.feed",
+      "package": "com.brainwash.feed",
       "backgroundColor": "#000000",
       "adaptiveIcon": {
         "backgroundColor": "#000000",

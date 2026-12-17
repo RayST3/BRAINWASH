@@ -33,7 +33,7 @@ async def send_push_notifications(
             "body": body,
             "sound": "default",
             "priority": "high",
-            "channelId": "savant-reels",
+            "channelId": "brainwash-reels",
             **({"data": data} if data else {}),
         }
         for token in tokens

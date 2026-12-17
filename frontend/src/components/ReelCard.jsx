@@ -49,7 +49,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
       const blob = await response.blob();
       const disp = response.headers.get("Content-Disposition") || "";
       const match = disp.match(/filename="([^"]+)"/);
-      const fallbackSlug = (bundle?.title || "savant-reel").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "savant-reel";
+      const fallbackSlug = (bundle?.title || "brainwash-reel").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "brainwash-reel";
       const filename = match ? match[1] : `${fallbackSlug}.html`;
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");

@@ -1,27 +1,34 @@
-# Savant Feed
+# BRAINWASH
 
-Upload your textbooks, lecture slides, notes, GitHub repositories, or websites into one shared **Library**, and get a swipeable mobile-first feed of engaging animated teaching reels—installable as a PWA on iOS and Android.
+**Behavioral Reel Algorithm Injecting Notes With Artificial Social Hooks** — whole-corpus AI study reels built for the [SubQ Contextmaxxing Competition](https://subq.ai/contextmax).
 
-Built with [Agno](https://docs.agno.com) and AgentOS:
-- **SubQ Savant (`subq-savant-1.4`)** holds your **entire Library** in one 4.0M-token context window (no chunking, no RAG) to map a fast topic roadmap across all chapters/sources, ground each reel's script and cross-library **faux comments** (`Contradiction`, `Recurrence`, `Gap`, `Connection` with verbatim receipts) from the shared KV prefix cache, and answer live Doubts and DMs.
-- **Gemini 4 Hydrogen** (with **Gemini 3.8 Flash** and **Groq Qwen 3.8 27B** fallbacks) generates self-contained HTML/GSAP/Three.js animations in randomly selected visual styles from `backend/skills/`, verified beat-by-beat in headless Chromium before entering the feed.
-- **Kyutai Pocket TTS** narrates each beat locally on CPU with cached WAV output.
+Drop entire textbooks, lecture slides, notes, GitHub repositories, and web pages into one shared **Library**, and turn millions of tokens into a swipeable mobile feed of entertaining animated reels—complete with cross-document contradiction receipts, streaming doubts, full-syllabus DMs, and push alerts on your phone.
 
-## Key Features
+## Why Savant (`subq-savant-1.4`) Is Mandatory Here
 
-- **4.0M-Token & KV-Cache HUD:** Live context and prefix-cache savings (`X / 4.0M tokens · 0 RAG · Y% KV-cached`) across the Feed header, Library, and Profile tabs.
-- **Insights Board & Contradiction Filter:** Aggregate every cross-source contradiction, gap, recurrence, and connection with verbatim source receipts in one clickable board and jump straight to the matching reel.
-- **1-Click Share / Export Reel:** Download any reel as a standalone self-contained `.html` file (with inlined JS/fonts, Pocket TTS voiceover audio, captions, and receipts) that plays offline with zero server setup.
-- **Per-Beat Visual Verification:** Automatically checks every beat's safe-zone visibility and frame-to-frame motion in headless Chromium, retrying blank/static scenes before publishing.
+Any app that slices a PDF into chapters and summarizes one chapter at a time only needs a 15K-token model and retrieval. **BRAINWASH bans chunking and RAG completely.**
+
+1. **One 4.0M-Token Window (`0 RAG`):** Every uploaded PDF, Markdown/text file, image, GitHub repository, and website is loaded straight into `subq-savant-1.4` (`SUBQ_BASE_URL=https://api.subq.ai/v1`), using SubQ's `/v1/files` upload endpoint for large sources.
+2. **Whole-Library Cross-Examination:** Because Savant holds every source simultaneously, it surfaces what retrieval misses—exposing **contradictions** where lecture slides disagree with a textbook, **gaps** where a derivation skips a crucial rule, **recurrences** linking early fundamentals to later sections, and cross-source **connections** with verbatim page/slide quotes.
+3. **Shared KV Prefix Cache Across Every Action (`prompt_cache_key="library"`):** The full library context stays pinned as a cached prefix across curriculum mapping, reel script generation, comment doubts, and full-library DMs—visible live in the `X / 4.0M tokens · 0 RAG · Y% KV-cached` meter.
+
+## How BRAINWASH Works
+
+- **Whole-Library Curriculum & Script Grounding (`subq-savant-1.4`):** Reads your entire Library in memory to map 12–30 teachable topics across all sources, then grounds 3–4 beat story scripts (analogies, hooks, aha payoffs) and seeded `faux_comments` with verbatim receipts.
+- **Unpredictable Visual Styles + User Choice (`backend/skills/`):** Each reel randomly picks one of 15 visual styles (`anthropic`, `breakdown`, `dan-koe`, `graph`, `kurzgesagt`, `low-poly`, `map-route`, `minecraft`, `minimalistic-graphics`, `ps2`, `roblox`, `sims`, `stick-figure`, `vox`, `zach-d-films`) rendered as bespoke HTML/GSAP/Three.js/Canvas animations via `gemini-4-hydrogen` (fallbacks: `gemini-3.8-flash`, `qwen/qwen3.8-27b`, or `subq-savant-1.4`)—or choose a specific style directly from the Library.
+- **Per-Beat Chromium Visual Verification:** Every beat is seek-rendered in headless Chromium before publishing to catch blank frames, overflow, or static animations automatically.
+- **27 Kyutai Pocket TTS Voices:** Each reel randomly pairs a voice from Kyutai Pocket TTS's 27 built-in voices (or pin/filter via `POCKET_TTS_VOICE` / `POCKET_TTS_VOICES`) synced directly to beat durations.
+- **Expo Go Phone App + Standalone Web App:** Pure `#000000` AMOLED UI with Metropolis typography, streaming SSE doubts & persistent DMs, 1-click offline `.html` reel sharing, and live notifications when Savant finishes reading, generates new reels, answers comments, or replies in DMs.
+
+## Architecture
+
+- `backend/`: Standalone FastAPI server (`subq-savant-1.4`, vendored `gsap`/`three` in `backend/vendor/`, Kyutai Pocket TTS, Chromium CDP verifier, Expo Push relay).
+- `mobile/`: Native **Expo Go** (SDK 58) app for Android & iOS (`WebView` reel player, `expo-audio` narration sync, native document picker, offline `.html` sharing, local & remote push notifications).
+- `frontend/`: Standalone Vite + React web client (`VITE_API_BASE_URL`).
 
 ## Setup
 
-The project is split into three decoupled apps:
-- `backend/`: standalone FastAPI + AgentOS API (with vendored `gsap`/`three` assets in `backend/vendor/`).
-- `frontend/`: standalone Vite + React web client (`VITE_API_BASE_URL`).
-- `mobile/`: pure `#000000` AMOLED **Expo Go** app for Android and iOS.
-
-### 1. Backend API (`backend/`)
+### 1. Backend (`backend/`)
 
 Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/).
 
@@ -30,28 +37,21 @@ uv sync --group dev
 ```
 
 Configure `.env` (see [.env.example](.env.example)):
-- `SUBQ_API_KEY` (required — powers whole-library curriculum, scripts, doubts, and DMs)
-- `GOOGLE_API_KEY` or `GEMINI_API_KEY` (recommended — powers `gemini-4-hydrogen` and `gemini-3.8-flash` for HTML reel rendering)
+- `SUBQ_API_KEY` (required — powers `subq-savant-1.4` whole-library reading, scripts, doubts, and DMs)
+- `GOOGLE_API_KEY` or `GEMINI_API_KEY` (recommended — powers `gemini-4-hydrogen` and `gemini-3.8-flash` for HTML reel generation)
 - `GROQ_API_KEY` (optional fallback — powers `qwen/qwen3.8-27b`)
-- `GITHUB_ACCESS_TOKEN` (optional — enables `GithubTools` for inspecting GitHub repo URLs)
-- `ALLOWED_HOSTS`, `ALLOWED_ORIGINS` (set `*` or explicit LAN/origin URLs when connecting from a separate web origin or phone)
+- `GITHUB_ACCESS_TOKEN` (optional — enables GitHub repository inspection)
+- `POCKET_TTS_VOICE` / `POCKET_TTS_VOICES` (optional — pin or restrict random Kyutai Pocket TTS voices)
 
-Run the API server:
-
-```powershell
-uv run --env-file .env uvicorn backend.main:app --host 0.0.0.0 --port 8000
-```
-
-### 2. Standalone Web Client (`frontend/`)
+Start the API server:
 
 ```powershell
-pnpm --dir frontend install
-pnpm --dir frontend dev
+uv run python backend/main.py
 ```
 
-Open `http://127.0.0.1:5173`. For standalone production builds pointing to a remote API, set `VITE_API_BASE_URL` (see [frontend/.env.example](frontend/.env.example)) and run `pnpm --dir frontend build`.
+Running `backend/main.py` directly loads `.env`, listens on `0.0.0.0:8000`, and enables LAN access for phones (`ALLOWED_HOSTS` / `ALLOWED_ORIGINS` default to `*` when bound to `0.0.0.0`).
 
-### 3. Mobile App on Phone (`mobile/` via Expo Go)
+### 2. Phone App (`mobile/` via Expo Go)
 
 ```powershell
 cd mobile
@@ -59,26 +59,35 @@ npm install
 npx expo start
 ```
 
-Scan the QR code in **Expo Go** on Android or iOS, then open the **You** tab -> **Backend Server URL** (e.g. `http://<YOUR-LAN-IP>:8000` or your HTTPS tunnel URL) and tap **Save & Test Ping**.
+Scan the QR code in **Expo Go** on Android or iOS, open the **You** tab, enter `http://<YOUR-PC-LAN-IP>:8000` (or HTTPS tunnel URL) under **Backend Server URL**, and tap **Save & Test Ping**.
+
+### 3. Standalone Web Client (`frontend/`)
+
+```powershell
+pnpm --dir frontend install
+pnpm --dir frontend dev
+```
+
+Open `http://127.0.0.1:5173`. For standalone builds targeting a separate backend host, set `VITE_API_BASE_URL` (see [frontend/.env.example](frontend/.env.example)) and run `pnpm --dir frontend build`.
 
 ## API
 
-- `GET /api/library` - unified Library documents, token/KV-cache stats, and mapped topic roadmap
-- `POST /api/library`, `POST /api/library/url` - upload files or ingest a GitHub/website URL
-- `DELETE /api/library/{id}` - remove a document
-- `POST /api/library/rebuild`, `POST /api/library/more` - rebuild curriculum or generate the next batch of reels
-- `POST /api/topics/{id}/generate`, `POST /api/topics/{id}/retry` - generate or retry a specific topic reel
-- `GET /api/feed` - ranked reel feed (with seeded cross-library `faux_comments`)
-- `GET /api/bundles/{id}` - continuous HTML animation, beat narration/durations, and seeded faux comments
-- `GET /api/bundles/{id}/export` - download a standalone self-contained HTML reel with audio, captions, and receipts
-- `GET /api/bundles/{id}/scenes/{index}/audio` - Pocket TTS narration
-- `GET /api/bundles/{id}/comments`, `POST /api/bundles/{id}/comments` - seeded cross-library faux comments + live whole-library doubts
-- `GET /api/dms`, `POST /api/dms`, `POST /api/dms/{id}/messages` - full-library DM chat
-- `GET /api/events` - live pipeline progress (SSE)
+- `GET /api/health` - server health check
+- `GET /api/library`, `POST /api/library`, `POST /api/library/url`, `DELETE /api/library/{id}` - unified Savant Library documents, token/KV-cache stats, and topic roadmap
+- `POST /api/library/rebuild`, `POST /api/library/more` - rebuild curriculum or generate the next batch (optional `{ "skill": "..." }`)
+- `POST /api/topics/{id}/generate`, `POST /api/topics/{id}/retry` - generate or regenerate a topic reel (optional `{ "skill": "..." }`)
+- `GET /api/feed`, `GET /api/bundles/{id}` - chronological reel feed, HTML scene, and cross-library receipts
+- `GET /api/bundles/{id}/export` - download standalone self-contained `.html` reel with inlined scripts, audio, captions, and receipts
+- `GET /api/bundles/{id}/scenes/{index}/audio` - Pocket TTS beat narration
+- `GET /api/bundles/{id}/comments`, `POST /api/bundles/{id}/comments`, `POST /api/bundles/{id}/comments/stream` - seeded faux comments + live/streaming Savant doubts
+- `GET /api/dms`, `POST /api/dms`, `POST /api/dms/{id}/messages`, `POST /api/dms/{id}/messages/stream` - persistent full-library DMs with streaming replies
+- `POST /api/push/register`, `GET /api/push/status`, `POST /api/push/test` - Expo push token registration and relay
+- `GET /api/events` - live pipeline & reply progress (SSE)
 
 ## Tests
 
 ```powershell
 uv run pytest
 pnpm --dir frontend test
+npm --prefix mobile test
 ```

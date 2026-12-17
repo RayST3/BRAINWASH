@@ -319,9 +319,9 @@ export default function App() {
               }}
               onTestNotify={async () => {
                 if (notifyStatus?.mode === "remote") {
-                  await api.testPush("Savant Feed", "Remote push notifications are connected").catch(() => {});
+                  await api.testPush("BRAINWASH", "Remote push notifications are connected").catch(() => {});
                 }
-                await sendLocalNotification("Savant Feed", "Notifications active for reading, reels, comments, and DMs");
+                await sendLocalNotification("BRAINWASH", "Notifications active for reading, reels, comments, and DMs");
               }}
             />
           )}

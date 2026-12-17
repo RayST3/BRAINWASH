@@ -63,7 +63,7 @@ def _allowed_origins() -> set[str]:
     return defaults | entries
 
 
-app = FastAPI(title="Savant Feed", lifespan=lifespan)
+app = FastAPI(title="BRAINWASH", lifespan=lifespan)
 app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts())
 
 
@@ -467,13 +467,13 @@ def unregister_push_token(token: str):
 
 
 class PushTestRequest(BaseModel):
-    title: str = Field(default="Savant Feed", min_length=1, max_length=120)
+    title: str = Field(default="BRAINWASH", min_length=1, max_length=120)
     body: str = Field(default="Push notifications are connected", min_length=1, max_length=400)
 
 
 @app.post("/api/push/test")
 async def test_push_notification(payload: PushTestRequest | None = None):
-    title = payload.title if payload else "Savant Feed"
+    title = payload.title if payload else "BRAINWASH"
     body = payload.body if payload else "Push notifications are connected"
     try:
         result = await notifications.send_push_notifications(title, body, {"type": "test"})
@@ -485,15 +485,15 @@ async def test_push_notification(payload: PushTestRequest | None = None):
 @app.get("/", include_in_schema=False)
 def api_root():
     return {
-        "service": "savant-feed-api",
+        "service": "brainwash-api",
         "ok": True,
         "health": "/api/health",
     }
 
 
 agent_os = AgentOS(
-    id="savant-feed",
-    name="Savant Feed",
+    id="brainwash",
+    name="BRAINWASH",
     base_app=app,
     db=agents.database(),
     agents=agents.registered_agents(),

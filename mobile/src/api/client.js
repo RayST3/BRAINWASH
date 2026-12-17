@@ -177,7 +177,7 @@ export const api = {
     request("/api/push/register", jsonPost({ token, platform, device_name: deviceName })),
   unregisterPushToken: (token) =>
     request(`/api/push/register?token=${encodeURIComponent(token)}`, { method: "DELETE" }),
-  testPush: (title = "Savant Feed", body = "Notifications active") =>
+  testPush: (title = "BRAINWASH", body = "Notifications active") =>
     request("/api/push/test", jsonPost({ title, body })),
   upload(pickedFiles) {
     const form = new FormData();
@@ -204,7 +204,7 @@ export const api = {
     if (await Sharing.isAvailableAsync()) {
       await Sharing.shareAsync(downloaded.uri, {
         mimeType: "text/html",
-        dialogTitle: title || "Share Savant Reel",
+        dialogTitle: title || "Share BRAINWASH Reel",
         UTI: "public.html",
       });
     }

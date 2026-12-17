@@ -11,9 +11,9 @@ export default function Profile({ feed, library, skills }) {
       <header className="screen-header"><h1>You</h1></header>
 
       <section className="profile-card">
-        <div className="avatar">S</div>
+        <div className="avatar">B</div>
         <div>
-          <h2>{library?.title || "Savant learner"}</h2>
+          <h2>{library?.title || "BRAINWASH learner"}</h2>
           <p className="muted">{formatContextFlex(library, feed)}</p>
         </div>
       </section>

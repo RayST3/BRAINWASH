@@ -752,7 +752,7 @@ def test_decoupled_api_root_cors_and_vendored_assets(db, monkeypatch):
     with TestClient(main.app) as client:
         root = client.get("/")
         assert root.status_code == 200
-        assert root.json()["service"] == "savant-feed-api"
+        assert root.json()["service"] == "brainwash-api"
         assert root.json()["ok"] is True
 
         preflight = client.options(

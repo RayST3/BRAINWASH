@@ -71,10 +71,10 @@ export default function ProfileScreen({
 
       <View style={styles.profileCard}>
         <View style={styles.avatar}>
-          <Text style={styles.avatarText}>S</Text>
+          <Text style={styles.avatarText}>B</Text>
         </View>
         <View style={{ flex: 1 }}>
-          <Text style={styles.h2}>{library?.title || "Savant learner"}</Text>
+          <Text style={styles.h2}>{library?.title || "BRAINWASH learner"}</Text>
           <Text style={styles.muted}>{formatContextFlex(library, feed)}</Text>
         </View>
       </View>

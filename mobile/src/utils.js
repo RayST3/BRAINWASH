@@ -120,7 +120,7 @@ export function titleCase(value) {
     .join(" ");
 }
 
-export function slugifyFilename(title, fallback = "savant-reel") {
+export function slugifyFilename(title, fallback = "brainwash-reel") {
   const slug = String(title || fallback)
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, "-")

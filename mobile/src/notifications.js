@@ -6,7 +6,7 @@ import { Platform } from "react-native";
 import { api } from "./api/client";
 
 const PREF_KEY = "savant.notificationsEnabled";
-const CHANNEL_ID = "savant-reels";
+const CHANNEL_ID = "brainwash-reels";
 
 Notifications.setNotificationHandler({
   handleNotification: async () => ({
@@ -41,7 +41,7 @@ export async function setNotificationsEnabled(enabled) {
 export async function ensureNotificationChannel() {
   if (Platform.OS !== "android") return;
   await Notifications.setNotificationChannelAsync(CHANNEL_ID, {
-    name: "Savant Reels & Replies",
+    name: "BRAINWASH Reels & Replies",
     importance: Notifications.AndroidImportance.HIGH,
     vibrationPattern: [0, 180, 100, 180],
     lightColor: "#F4F4F6",
