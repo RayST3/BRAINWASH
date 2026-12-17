@@ -108,7 +108,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
 
       <aside className="rail">
         <button className={`rail-btn ${liked ? "liked" : ""}`} onClick={toggleLike} aria-label="Like">
-          <Icon name="heart" filled={liked} />
+          <Icon name="check" filled={liked} />
           <span>{liked ? 1 : 0}</span>
         </button>
         <button className="rail-btn" onClick={() => setCommentsOpen(true)} aria-label="Comments">

@@ -1,16 +1,16 @@
 :root {
-  --bg: #05070d;
-  --panel: #0d1220;
-  --panel-2: #141a2c;
-  --line: rgba(255, 255, 255, 0.08);
-  --text: #f5f7fb;
-  --muted: #8b94a7;
-  --accent: #4f8cff;
-  --accent-2: #a78bfa;
+  --bg: #000000;
+  --panel: #080808;
+  --panel-2: #121212;
+  --line: rgba(255, 255, 255, 0.14);
+  --text: #fafafa;
+  --muted: #8a8a8a;
+  --accent: #ffffff;
+  --accent-2: #d4d4d4;
   --danger: #f87171;
   --ok: #34d399;
   --warn: #fbbf24;
-  --radius: 18px;
+  --radius: 14px;
 }
 
 * {
@@ -27,9 +27,16 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  font-family: "Metropolis", ui-sans-serif, system-ui, -apple-system, "Segoe UI", sans-serif;
   -webkit-font-smoothing: antialiased;
   overscroll-behavior: none;
+}
+
+button,
+input,
+textarea,
+select {
+  font: inherit;
 }
 
 button {
@@ -59,10 +66,9 @@ input {
 
 .tabbar {
   display: flex;
-  background: rgba(5, 7, 13, 0.94);
+  background: #000000;
   border-top: 1px solid var(--line);
   padding-bottom: env(safe-area-inset-bottom);
-  backdrop-filter: blur(16px);
 }
 
 .tab {
@@ -90,13 +96,13 @@ input {
 }
 
 .plus-circle {
-  width: 46px;
-  height: 30px;
-  border-radius: 10px;
+  width: 44px;
+  height: 28px;
+  border-radius: 8px;
   display: grid;
   place-items: center;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff;
+  background: #ffffff;
+  color: #000000;
 }
 
 /* Feed and reels */
@@ -125,7 +131,7 @@ input {
   content: "";
   position: absolute;
   inset: 0;
-  background: linear-gradient(180deg, rgba(0, 0, 0, 0.42), transparent 22%, transparent 52%, rgba(0, 0, 0, 0.74));
+  background: none;
   pointer-events: none;
   z-index: 2;
 }
@@ -154,7 +160,7 @@ input {
   width: 100%;
   height: 100%;
   border: 0;
-  background: #0a0d16;
+  background: #000000;
   pointer-events: none;
 }
 
@@ -231,35 +237,34 @@ input {
   font-size: 10px;
   text-transform: uppercase;
   letter-spacing: 0.08em;
-  padding: 4px 9px;
-  border-radius: 999px;
-  background: rgba(79, 140, 255, 0.2);
-  border: 1px solid rgba(79, 140, 255, 0.45);
-  color: #cfe0ff;
-  backdrop-filter: blur(8px);
+  padding: 3px 8px;
+  border-radius: 6px;
+  background: #0c0c0c;
+  border: 1px solid var(--line);
+  color: #e5e5e5;
   white-space: nowrap;
 }
 
 .kind-gap {
-  background: rgba(251, 191, 36, 0.18);
+  background: #0c0c0c;
   border-color: rgba(251, 191, 36, 0.45);
   color: #fde68a;
 }
 
 .kind-contradiction {
-  background: rgba(248, 113, 113, 0.18);
+  background: #0c0c0c;
   border-color: rgba(248, 113, 113, 0.45);
   color: #fecaca;
 }
 
 .kind-recurrence {
-  background: rgba(167, 139, 250, 0.18);
-  border-color: rgba(167, 139, 250, 0.45);
-  color: #ddd6fe;
+  background: #0c0c0c;
+  border-color: rgba(255, 255, 255, 0.28);
+  color: #f5f5f5;
 }
 
 .kind-connection {
-  background: rgba(52, 211, 153, 0.18);
+  background: #0c0c0c;
   border-color: rgba(52, 211, 153, 0.45);
   color: #a7f3d0;
 }
@@ -331,7 +336,7 @@ input {
 }
 
 .rail-btn.liked {
-  color: #fb7185;
+  color: var(--ok);
 }
 
 .receipts-panel {
@@ -340,13 +345,12 @@ input {
   right: 12px;
   bottom: 12px;
   z-index: 8;
-  background: rgba(9, 13, 22, 0.97);
+  background: #080808;
   border: 1px solid var(--line);
-  border-radius: 18px;
+  border-radius: 14px;
   padding: 14px;
   max-height: 56%;
   overflow: auto;
-  backdrop-filter: blur(14px);
 }
 
 .receipts-panel header {
@@ -393,8 +397,13 @@ input {
 .screen-scroll {
   height: 100%;
   overflow-y: auto;
+  overflow-x: hidden;
   padding: 18px 16px 24px;
-  scrollbar-width: thin;
+  scrollbar-width: none;
+}
+
+.screen-scroll::-webkit-scrollbar {
+  display: none;
 }
 
 .screen-header {
@@ -516,11 +525,11 @@ input {
 }
 
 .primary {
-  padding: 13px;
+  padding: 12px 14px;
   border: 0;
-  border-radius: 14px;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff;
+  border-radius: 10px;
+  background: #ffffff;
+  color: #000000;
   font-weight: 700;
 }
 
@@ -615,10 +624,10 @@ input {
 .comment-form button,
 .chat-form button {
   border: 0;
-  border-radius: 12px;
+  border-radius: 10px;
   padding: 0 16px;
-  background: var(--accent);
-  color: #fff;
+  background: #ffffff;
+  color: #000000;
   font-weight: 600;
 }
 
@@ -686,8 +695,8 @@ input {
 
 .status-generating,
 .status-processing {
-  background: rgba(79, 140, 255, 0.15);
-  color: var(--accent);
+  background: rgba(255, 255, 255, 0.12);
+  color: #ffffff;
 }
 
 .status-queued {
@@ -712,7 +721,7 @@ input {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  background: #ffffff;
   transition: width 0.3s;
 }
 
@@ -740,9 +749,18 @@ input {
 .source-list li {
   display: flex;
   justify-content: space-between;
+  align-items: center;
   gap: 10px;
   border-bottom: 1px dashed rgba(255, 255, 255, 0.06);
   padding-bottom: 5px;
+  min-width: 0;
+}
+
+.source-list li > span:first-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .insight-list {
@@ -771,6 +789,7 @@ input {
 
 .pack-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
   justify-content: flex-end;
 }
@@ -820,14 +839,15 @@ input {
 }
 
 .avatar {
-  width: 46px;
-  height: 46px;
+  width: 44px;
+  height: 44px;
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-weight: 800;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  color: #fff;
+  font-weight: 700;
+  background: #121212;
+  border: 1px solid var(--line);
+  color: #ffffff;
   flex: none;
 }
 
@@ -909,7 +929,8 @@ input {
 }
 
 .bubble-row.user .bubble {
-  background: linear-gradient(135deg, rgba(79, 140, 255, 0.9), rgba(167, 139, 250, 0.9));
+  background: #ffffff;
+  color: #000000;
   border: 0;
 }
 
@@ -1005,9 +1026,9 @@ input {
 }
 
 .chip.seen {
-  color: var(--text);
-  border-color: rgba(79, 140, 255, 0.5);
-  background: rgba(79, 140, 255, 0.12);
+  color: #000000;
+  border-color: #ffffff;
+  background: #ffffff;
 }
 
 /* Misc */
@@ -1093,16 +1114,15 @@ input {
   body {
     display: grid;
     place-items: center;
-    background: #020308;
+    background: #000000;
   }
 
   #root {
     width: 420px;
     height: min(880px, 100dvh);
-    border-radius: 28px;
+    border-radius: 24px;
     overflow: hidden;
     border: 1px solid var(--line);
-    box-shadow: 0 30px 80px rgba(0, 0, 0, 0.6);
   }
 }
 
@@ -1123,11 +1143,10 @@ input {
 
 .feed-hud {
   padding: 8px 12px;
-  background: var(--bg);
+  background: #000000;
   border-bottom: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 6px;
   z-index: 10;
 }
 
@@ -1137,12 +1156,13 @@ input {
   align-items: center;
   gap: 8px;
   padding: 6px 10px;
-  border-radius: 10px;
-  background: var(--panel);
+  border-radius: 8px;
+  background: #080808;
   border: 1px solid var(--line);
   color: var(--muted);
   font-size: 11px;
   font-weight: 500;
+  letter-spacing: 0.02em;
   overflow: hidden;
 }
 
@@ -1184,6 +1204,10 @@ input {
   scrollbar-width: none;
 }
 
+.library-tabs {
+  margin-bottom: 14px;
+}
+
 .hud-tabs::-webkit-scrollbar {
   display: none;
 }
@@ -1192,16 +1216,18 @@ input {
   border: 1px solid var(--line);
   background: transparent;
   color: var(--muted);
-  border-radius: 8px;
+  border-radius: 6px;
   padding: 4px 10px;
-  font-size: 11.5px;
+  font-size: 11px;
+  font-weight: 500;
   white-space: nowrap;
 }
 
 .hud-tab.active {
-  background: var(--panel-2);
-  border-color: rgba(255, 255, 255, 0.18);
-  color: var(--text);
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
+  font-weight: 600;
 }
 
 .insights-board {
@@ -1381,9 +1407,9 @@ input {
 }
 
 .md pre {
-  background: rgba(5, 7, 13, 0.7);
+  background: #0a0a0a;
   border: 1px solid var(--line);
-  border-radius: 10px;
+  border-radius: 8px;
   padding: 9px 11px;
   overflow-x: auto;
 }
@@ -1542,9 +1568,9 @@ input {
 }
 
 .pipeline-step.active .step-dot {
-  background: rgba(79, 140, 255, 0.16);
-  border-color: var(--accent);
-  color: var(--text);
+  background: #ffffff;
+  border-color: #ffffff;
+  color: #000000;
 }
 
 .pipeline-bar {

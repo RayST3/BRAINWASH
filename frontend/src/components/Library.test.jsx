@@ -1,5 +1,5 @@
-import { render, screen } from "@testing-library/react";
-import { describe, expect, it } from "vitest";
+import { fireEvent, render, screen } from "@testing-library/react";
+import { describe, expect, it, vi } from "vitest";
 import Library from "./Library";
 
 describe("Library AI pipeline indicator", () => {
@@ -32,5 +32,29 @@ describe("Library AI pipeline indicator", () => {
     expect(screen.getByText("Script & TTS")).toBeTruthy();
     expect(screen.getByText("Animate & Verify")).toBeTruthy();
     expect(screen.getAllByText("Animating ps2 (24s)...")).toHaveLength(2);
+  });
+
+  it("hosts Contradictions & Gaps and Insights Board tabs in Library and jumps to feed reels", () => {
+    const onJump = vi.fn();
+    const feed = [
+      {
+        bundle_id: "b1",
+        title: "Nyquist Trap",
+        chapter_ref: "Ch. 4",
+        faux_comments: [
+          {
+            kind: "contradiction",
+            author: "Prof. Note",
+            text: "Slides claim 2f is always safe, textbook notes phase alignment fails.",
+            receipts: [{ source: "textbook.pdf", location: "p. 88", quote: "At exactly 2f, sin(0) samples to zero." }],
+          },
+        ],
+      },
+    ];
+    render(<Library library={{ title: "Signals", status: "ready", documents: [], topics: [] }} feed={feed} onJumpToReel={onJump} />);
+    fireEvent.click(screen.getByText("Insights Board (1)"));
+    expect(screen.getByText("Slides claim 2f is always safe, textbook notes phase alignment fails.")).toBeTruthy();
+    fireEvent.click(screen.getByText("Watch reel →"));
+    expect(onJump).toHaveBeenCalledWith("b1");
   });
 });

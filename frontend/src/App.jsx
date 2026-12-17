@@ -40,7 +40,6 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [focusBundleId, setFocusBundleId] = useState("");
-  const [feedView, setFeedView] = useState("all");
   const [error, setError] = useState("");
   const refreshTimer = useRef(0);
 
@@ -143,8 +142,6 @@ export default function App() {
             progress={libraryProgress}
             loading={loading}
             muted={muted}
-            view={feedView}
-            onViewChange={setFeedView}
             focusBundleId={focusBundleId}
             onFocused={() => setFocusBundleId("")}
             hasMoreTopics={hasPendingTopics}
@@ -166,12 +163,7 @@ export default function App() {
             startedAt={pipelineStartedAt}
             reelStages={reelStages}
             onRefresh={refresh}
-            onOpenInsights={() => {
-              setFeedView("insights");
-              setTab("feed");
-            }}
             onJumpToReel={(bundleId) => {
-              setFeedView("all");
               setFocusBundleId(bundleId);
               setTab("feed");
             }}

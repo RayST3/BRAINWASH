@@ -10,6 +10,8 @@ const PIPELINE_STEPS = [
   { id: "animate", label: "Animate & Verify" },
 ];
 
+const INSIGHT_KINDS = ["all", "contradiction", "gap", "recurrence", "connection"];
+
 function activeStepIndex(status, phase, reelStages) {
   if (status === "processing") {
     return phase === "curriculum" ? 1 : 0;
@@ -40,9 +42,11 @@ function libraryMeter(library) {
   return parts.join(" · ");
 }
 
-export default function Library({ library, feed = [], progress = {}, startedAt = 0, reelStages = {}, onRefresh, onOpenInsights, onJumpToReel, onUpload }) {
+export default function Library({ library, feed = [], progress = {}, startedAt = 0, reelStages = {}, onRefresh, onJumpToReel, onUpload }) {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
+  const [section, setSection] = useState("overview");
+  const [insightKind, setInsightKind] = useState("all");
   const [nowMs, setNowMs] = useState(() => Date.now());
 
   const isWorking = library?.status === "processing" || library?.status === "generating";
@@ -76,8 +80,15 @@ export default function Library({ library, feed = [], progress = {}, startedAt =
   const pendingCount = topics.filter((topic) => topic.status === "pending").length;
   const stats = computeCacheStats(library, feed);
   const insights = collectInsights(feed);
+  const flaggedInsights = insights.filter((i) => i.kind === "contradiction" || i.kind === "gap");
   const contradictionCount = insights.filter((i) => i.kind === "contradiction").length;
   const gapCount = insights.filter((i) => i.kind === "gap").length;
+  const visibleInsights =
+    section === "flagged"
+      ? flaggedInsights
+      : insightKind === "all"
+        ? insights
+        : insights.filter((i) => i.kind === insightKind);
   const stepIdx = activeStepIndex(library?.status, progress?.phase, reelStages);
   const queuedTopics = topics.filter((t) => t.status === "queued" || t.status === "generating");
   const readyTopics = topics.filter((t) => t.status === "ready");
@@ -96,7 +107,84 @@ export default function Library({ library, feed = [], progress = {}, startedAt =
         <button className="icon-btn" onClick={onUpload} aria-label="Add documents"><Icon name="plus" /></button>
       </header>
 
+      {(docs.length > 0 || insights.length > 0) && (
+        <div className="hud-tabs library-tabs" role="tablist" aria-label="Library sections">
+          <button
+            className={`hud-tab ${section === "overview" ? "active" : ""}`}
+            onClick={() => setSection("overview")}
+          >
+            Reels ({feed.length})
+          </button>
+          <button
+            className={`hud-tab ${section === "flagged" ? "active" : ""}`}
+            onClick={() => setSection("flagged")}
+          >
+            Contradictions &amp; Gaps ({flaggedInsights.length})
+          </button>
+          <button
+            className={`hud-tab ${section === "insights" ? "active" : ""}`}
+            onClick={() => setSection("insights")}
+          >
+            Insights Board ({insights.length})
+          </button>
+        </div>
+      )}
+
       {error && <p className="error">{error}</p>}
+
+      {section !== "overview" ? (
+        <div className="insights-board">
+          {section === "insights" && (
+            <div className="chips" style={{ marginBottom: 12 }}>
+              {INSIGHT_KINDS.map((kind) => {
+                const count = kind === "all" ? insights.length : insights.filter((ins) => ins.kind === kind).length;
+                return (
+                  <button
+                    key={kind}
+                    className={`chip chip-btn ${insightKind === kind ? "seen" : ""}`}
+                    onClick={() => setInsightKind(kind)}
+                  >
+                    {kind === "all" ? "All" : kindLabel(kind)} ({count})
+                  </button>
+                );
+              })}
+            </div>
+          )}
+
+          {!visibleInsights.length ? (
+            <div className="empty-screen small">
+              <p className="muted">
+                {section === "flagged" ? "No contradiction or gap findings yet." : "No cross-library findings of this type yet."}
+              </p>
+            </div>
+          ) : (
+            <div className="insight-cards">
+              {visibleInsights.map((ins, idx) => (
+                <article className="insight-card" key={`${ins.bundleId}-${idx}`}>
+                  <header className="insight-card-head">
+                    <span className={`kind-badge kind-${ins.kind}`}>{kindLabel(ins.kind)}</span>
+                    <span className="muted small">{ins.author} · {ins.chapterRef}</span>
+                  </header>
+                  <p className="insight-card-text">{ins.text}</p>
+                  {(ins.receipts || []).map((receipt, ri) => (
+                    <blockquote className="insight-quote" key={ri}>
+                      <cite>{receipt.source} · {receipt.location}</cite>
+                      <span>“{receipt.quote}”</span>
+                    </blockquote>
+                  ))}
+                  <footer className="insight-card-foot">
+                    <span className="muted small">{ins.reelTitle}</span>
+                    <button className="hud-jump" onClick={() => onJumpToReel?.(ins.bundleId)}>
+                      Watch reel →
+                    </button>
+                  </footer>
+                </article>
+              ))}
+            </div>
+          )}
+        </div>
+      ) : (
+      <>
       {!docs.length && (
         <div className="empty-screen small">
           <p className="muted center">No documents yet. Upload textbooks, slides, notes, or URLs—Savant holds your entire library in memory.</p>
@@ -231,9 +319,7 @@ export default function Library({ library, feed = [], progress = {}, startedAt =
                 {insights.length} finding{insights.length === 1 ? "" : "s"} ({contradictionCount} contradictions · {gapCount} gaps)
               </p>
             </div>
-            {onOpenInsights && (
-              <button className="hud-jump" onClick={onOpenInsights}>Open board →</button>
-            )}
+            <button className="hud-jump" onClick={() => setSection("insights")}>Open board →</button>
           </header>
           <div className="insight-cards">
             {insights.slice(0, 2).map((ins, idx) => (
@@ -287,6 +373,8 @@ export default function Library({ library, feed = [], progress = {}, startedAt =
             })}
           </div>
         </article>
+      )}
+      </>
       )}
     </div>
   );

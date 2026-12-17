@@ -8,6 +8,9 @@ importers:
 
   .:
     dependencies:
+      '@fontsource/metropolis':
+        specifier: ^5.3.1
+        version: 5.3.1
       gsap:
         specifier: 3.12.5
         version: 3.12.5
@@ -312,6 +315,9 @@ packages:
     engines: {node: '>=18'}
     cpu: [x64]
     os: [win32]
+
+  '@fontsource/metropolis@5.3.1':
+    resolution: {integrity: sha512-+OFBYyZjCaAB0BVJaUBQsauoDRzdnq6tM4NYfOOAg2E98966PxrTkHeeIcJoh4epj4ms3U8fT4oUK84Zj6F1Qw==}
 
   '@jridgewell/gen-mapping@0.3.13':
     resolution: {integrity: sha512-2kkt/7niJ6MgEPxF0bYdQ6etZaA+fQvDcLKckhy1yIQOzaoKjBBjSj63/aLVjYE3qhRt5dvM+uUyfCg6UKCBbA==}
@@ -1214,6 +1220,8 @@ snapshots:
 
   '@esbuild/win32-x64@0.25.12':
     optional: true
+
+  '@fontsource/metropolis@5.3.1': {}
 
   '@jridgewell/gen-mapping@0.3.13':
     dependencies:

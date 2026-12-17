@@ -1,10 +1,7 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { prefetchBundle } from "../api";
-import { collectInsights, computeCacheStats, formatContextFlex, kindLabel } from "../utils";
 import Icon from "./Icons";
 import ReelCard from "./ReelCard";
-
-const INSIGHT_KINDS = ["all", "contradiction", "gap", "recurrence", "connection"];
 
 export default function Feed({
   items,
@@ -12,8 +9,6 @@ export default function Feed({
   progress = {},
   loading,
   muted,
-  view = "all",
-  onViewChange,
   focusBundleId,
   onFocused,
   hasMoreTopics,
@@ -24,33 +19,16 @@ export default function Feed({
 }) {
   const [activeId, setActiveId] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
-  const [insightKind, setInsightKind] = useState("all");
   const containerRef = useRef(null);
 
-  const insights = useMemo(() => collectInsights(items), [items]);
-  const flaggedItems = useMemo(
-    () =>
-      items.filter((item) =>
-        (item.faux_comments || []).some((fc) => fc.kind === "contradiction" || fc.kind === "gap"),
-      ),
-    [items],
-  );
-  const visibleItems = view === "flagged" ? flaggedItems : items;
-  const filteredInsights = useMemo(
-    () => (insightKind === "all" ? insights : insights.filter((ins) => ins.kind === insightKind)),
-    [insights, insightKind],
-  );
-  const stats = useMemo(() => computeCacheStats(library, items), [library, items]);
-
   useEffect(() => {
-    if (!visibleItems.length) return;
+    if (!items.length) return;
     setActiveId((current) =>
-      current && visibleItems.some((item) => item.bundle_id === current) ? current : visibleItems[0].bundle_id,
+      current && items.some((item) => item.bundle_id === current) ? current : items[0].bundle_id,
     );
-  }, [visibleItems]);
+  }, [items]);
 
   useEffect(() => {
-    if (view === "insights") return;
     const root = containerRef.current;
     if (!root) return;
     const observer = new IntersectionObserver(
@@ -71,10 +49,10 @@ export default function Feed({
       mutation.disconnect();
       observer.disconnect();
     };
-  }, [visibleItems, view]);
+  }, [items]);
 
   useEffect(() => {
-    if (!focusBundleId || view === "insights") return;
+    if (!focusBundleId) return;
     const root = containerRef.current;
     const target = root?.querySelector(`.reel[data-id="${focusBundleId}"]`);
     if (target) {
@@ -82,21 +60,12 @@ export default function Feed({
       setActiveId(focusBundleId);
       onFocused?.();
     }
-  }, [focusBundleId, view, onFocused, visibleItems]);
+  }, [focusBundleId, onFocused, items]);
 
   useEffect(() => {
-    const index = visibleItems.findIndex((item) => item.bundle_id === activeId);
-    if (index >= 0 && visibleItems[index + 1]) prefetchBundle(visibleItems[index + 1].bundle_id);
-  }, [activeId, visibleItems]);
-
-  const jumpToReel = (bundleId) => {
-    onViewChange?.("all");
-    setActiveId(bundleId);
-    requestAnimationFrame(() => {
-      const target = containerRef.current?.querySelector(`.reel[data-id="${bundleId}"]`);
-      if (target) target.scrollIntoView({ behavior: "instant" });
-    });
-  };
+    const index = items.findIndex((item) => item.bundle_id === activeId);
+    if (index >= 0 && items[index + 1]) prefetchBundle(items[index + 1].bundle_id);
+  }, [activeId, items]);
 
   if (loading) {
     return (
@@ -146,113 +115,28 @@ export default function Feed({
   };
 
   return (
-    <div className="feed-shell">
-      <header className="feed-hud">
-        <div className="hud-pill" title="Whole-library Savant context & KV-cache usage">
-          <span className="hud-dot" />
-          <span className="hud-text">{formatContextFlex(library, items)}</span>
-          <span className="hud-bar"><span style={{ width: `${stats.contextPct}%` }} /></span>
-        </div>
-        <div className="hud-tabs" role="tablist" aria-label="Feed filters">
-          <button
-            className={`hud-tab ${view === "all" ? "active" : ""}`}
-            onClick={() => onViewChange?.("all")}
-          >
-            Reels ({items.length})
+    <div className="feed" ref={containerRef}>
+      {items.map((item) => (
+        <ReelCard
+          key={item.bundle_id}
+          item={item}
+          active={item.bundle_id === activeId}
+          muted={muted}
+          onToggleMuted={onToggleMuted}
+        />
+      ))}
+      {hasMoreTopics && (
+        <section className="reel empty-screen">
+          <h2>More topics ready in your library</h2>
+          <p>Generate the next 4 teaching reels from your roadmap.</p>
+          <button className="primary" onClick={triggerMore} disabled={loadingMore}>
+            {loadingMore ? "Queuing..." : "Generate next 4 reels"}
           </button>
-          <button
-            className={`hud-tab ${view === "flagged" ? "active" : ""}`}
-            onClick={() => onViewChange?.("flagged")}
-          >
-            Contradictions &amp; Gaps ({flaggedItems.length})
-          </button>
-          <button
-            className={`hud-tab ${view === "insights" ? "active" : ""}`}
-            onClick={() => onViewChange?.("insights")}
-          >
-            Insights Board ({insights.length})
-          </button>
-        </div>
-      </header>
-
-      {view === "insights" ? (
-        <div className="screen-scroll insights-board">
-          <div className="chips" style={{ marginBottom: 12 }}>
-            {INSIGHT_KINDS.map((kind) => {
-              const count = kind === "all" ? insights.length : insights.filter((ins) => ins.kind === kind).length;
-              return (
-                <button
-                  key={kind}
-                  className={`chip chip-btn ${insightKind === kind ? "seen" : ""}`}
-                  onClick={() => setInsightKind(kind)}
-                >
-                  {kind === "all" ? "All" : kindLabel(kind)} ({count})
-                </button>
-              );
-            })}
-          </div>
-
-          {!filteredInsights.length ? (
-            <div className="empty-screen small">
-              <p className="muted">No cross-library findings of this type yet.</p>
-            </div>
-          ) : (
-            <div className="insight-cards">
-              {filteredInsights.map((ins, idx) => (
-                <article className="insight-card" key={`${ins.bundleId}-${idx}`}>
-                  <header className="insight-card-head">
-                    <span className={`kind-badge kind-${ins.kind}`}>{kindLabel(ins.kind)}</span>
-                    <span className="muted small">{ins.author} · {ins.chapterRef}</span>
-                  </header>
-                  <p className="insight-card-text">{ins.text}</p>
-                  {(ins.receipts || []).map((receipt, ri) => (
-                    <blockquote className="insight-quote" key={ri}>
-                      <cite>{receipt.source} · {receipt.location}</cite>
-                      <span>“{receipt.quote}”</span>
-                    </blockquote>
-                  ))}
-                  <footer className="insight-card-foot">
-                    <span className="muted small">{ins.reelTitle}</span>
-                    <button className="hud-jump" onClick={() => jumpToReel(ins.bundleId)}>
-                      Watch reel →
-                    </button>
-                  </footer>
-                </article>
-              ))}
-            </div>
-          )}
-        </div>
-      ) : !visibleItems.length ? (
-        <div className="empty-screen">
-          <h2>No contradiction/gap reels yet</h2>
-          <p>Switch back to all reels or inspect every cross-source note in the Insights Board.</p>
-          <button className="primary" onClick={() => onViewChange?.("all")}>Show all reels</button>
-        </div>
-      ) : (
-        <div className="feed" ref={containerRef}>
-          {visibleItems.map((item) => (
-            <ReelCard
-              key={item.bundle_id}
-              item={item}
-              active={item.bundle_id === activeId}
-              muted={muted}
-              onToggleMuted={onToggleMuted}
-            />
-          ))}
-          {hasMoreTopics && view === "all" && (
-            <section className="reel empty-screen">
-              <h2>More topics ready in your library</h2>
-              <p>Generate the next 4 teaching reels from your roadmap.</p>
-              <button className="primary" onClick={triggerMore} disabled={loadingMore}>
-                {loadingMore ? "Queuing..." : "Generate next 4 reels"}
-              </button>
-            </section>
-          )}
-          <button className="upload-fab" onClick={onUpload} aria-label="Upload documents">
-            <Icon name="plus" />
-          </button>
-        </div>
+        </section>
       )}
+      <button className="upload-fab" onClick={onUpload} aria-label="Upload documents">
+        <Icon name="plus" />
+      </button>
     </div>
   );
 }
