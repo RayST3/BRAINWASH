@@ -1106,7 +1106,7 @@ input {
   }
 }
 
-/* Contextmaxxing HUD, Insights Board, and Export button */
+/* Context HUD, Insights Board, and Export button */
 
 .feed-shell {
   height: 100%;
@@ -1122,12 +1122,12 @@ input {
 }
 
 .feed-hud {
-  padding: 10px 12px 8px;
-  background: rgba(5, 7, 13, 0.96);
+  padding: 8px 12px;
+  background: var(--bg);
   border-bottom: 1px solid var(--line);
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 6px;
   z-index: 10;
 }
 
@@ -1136,22 +1136,21 @@ input {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 7px 11px;
-  border-radius: 12px;
-  background: linear-gradient(135deg, rgba(79, 140, 255, 0.14), rgba(167, 139, 250, 0.14));
-  border: 1px solid rgba(79, 140, 255, 0.35);
+  padding: 6px 10px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
   font-size: 11px;
-  font-weight: 600;
-  letter-spacing: 0.01em;
+  font-weight: 500;
   overflow: hidden;
 }
 
 .hud-dot {
-  width: 7px;
-  height: 7px;
+  width: 6px;
+  height: 6px;
   border-radius: 50%;
   background: var(--ok);
-  box-shadow: 0 0 8px var(--ok);
   flex: none;
 }
 
@@ -1168,14 +1167,14 @@ input {
   left: 0;
   right: 0;
   bottom: 0;
-  height: 2px;
-  background: rgba(255, 255, 255, 0.08);
+  height: 1.5px;
+  background: rgba(255, 255, 255, 0.06);
 }
 
 .hud-bar span {
   display: block;
   height: 100%;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2));
+  background: var(--accent);
 }
 
 .hud-tabs {
@@ -1191,18 +1190,18 @@ input {
 
 .hud-tab {
   border: 1px solid var(--line);
-  background: var(--panel);
+  background: transparent;
   color: var(--muted);
-  border-radius: 999px;
+  border-radius: 8px;
   padding: 4px 10px;
-  font-size: 11px;
+  font-size: 11.5px;
   white-space: nowrap;
 }
 
 .hud-tab.active {
-  background: rgba(79, 140, 255, 0.2);
-  border-color: rgba(79, 140, 255, 0.5);
-  color: #fff;
+  background: var(--panel-2);
+  border-color: rgba(255, 255, 255, 0.18);
+  color: var(--text);
 }
 
 .insights-board {
@@ -1223,7 +1222,7 @@ input {
 .insight-card {
   background: var(--panel);
   border: 1px solid var(--line);
-  border-radius: 16px;
+  border-radius: 14px;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -1246,11 +1245,11 @@ input {
 
 .insight-quote {
   margin: 0;
-  border-left: 2px solid rgba(79, 140, 255, 0.4);
+  border-left: 2px solid var(--line);
   padding-left: 10px;
   font-size: 11.5px;
   line-height: 1.45;
-  color: rgba(255, 255, 255, 0.8);
+  color: var(--muted);
   display: flex;
   flex-direction: column;
   gap: 2px;
@@ -1267,23 +1266,23 @@ input {
   align-items: center;
   justify-content: space-between;
   gap: 10px;
-  padding-top: 4px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.08);
+  padding-top: 6px;
+  border-top: 1px solid var(--line);
 }
 
 .hud-jump {
-  border: 1px solid rgba(79, 140, 255, 0.45);
-  background: rgba(79, 140, 255, 0.16);
-  color: #cfe0ff;
-  border-radius: 999px;
+  border: 1px solid var(--line);
+  background: var(--panel-2);
+  color: var(--text);
+  border-radius: 8px;
   padding: 4px 10px;
   font-size: 11px;
   white-space: nowrap;
 }
 
 .context-flex-box {
-  background: linear-gradient(135deg, rgba(79, 140, 255, 0.1), rgba(167, 139, 250, 0.08));
-  border: 1px solid rgba(79, 140, 255, 0.25);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
   border-radius: 12px;
   padding: 10px 12px;
 }
@@ -1297,11 +1296,11 @@ input {
 }
 
 .cache-badge {
-  font-size: 10px;
+  font-size: 10.5px;
   padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(52, 211, 153, 0.15);
-  border: 1px solid rgba(52, 211, 153, 0.35);
+  border-radius: 6px;
+  background: rgba(52, 211, 153, 0.12);
+  border: 1px solid rgba(52, 211, 153, 0.28);
   color: var(--ok);
   white-space: nowrap;
 }
@@ -1314,7 +1313,7 @@ input {
   text-align: left;
   background: var(--panel-2);
   border: 1px solid var(--line);
-  border-radius: 12px;
+  border-radius: 10px;
   padding: 9px 10px;
 }
 
@@ -1433,12 +1432,12 @@ input {
   font-weight: 600;
 }
 
-/* AI Study Engine Live Progress Tracker */
+/* Study Engine Live Progress Tracker */
 
 .ai-pipeline-card {
-  background: linear-gradient(160deg, rgba(79, 140, 255, 0.12), rgba(167, 139, 250, 0.08));
-  border: 1px solid rgba(79, 140, 255, 0.35);
-  border-radius: 14px;
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 12px;
   padding: 12px;
   display: flex;
   flex-direction: column;
@@ -1467,42 +1466,35 @@ input {
 .ai-timer {
   font-variant-numeric: tabular-nums;
   font-size: 11px;
-  font-weight: 600;
-  color: #cfe0ff;
-  background: rgba(79, 140, 255, 0.18);
-  border: 1px solid rgba(79, 140, 255, 0.35);
-  border-radius: 999px;
-  padding: 2px 8px;
+  font-weight: 500;
+  color: var(--muted);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 7px;
 }
 
 .ai-orb {
-  width: 12px;
-  height: 12px;
+  width: 8px;
+  height: 8px;
   border-radius: 50%;
   flex: none;
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  box-shadow: 0 0 0 0 rgba(79, 140, 255, 0.7);
-  animation: ai-pulse 1.6s ease-out infinite;
+  background: var(--accent);
 }
 
 .ai-orb.big {
-  width: 34px;
-  height: 34px;
+  width: 28px;
+  height: 28px;
   margin-bottom: 4px;
+  background: transparent;
+  border: 2px solid var(--line);
+  border-top-color: var(--accent);
+  animation: flat-spin 0.9s linear infinite;
 }
 
-@keyframes ai-pulse {
-  0% {
-    box-shadow: 0 0 0 0 rgba(79, 140, 255, 0.65);
-    transform: scale(0.96);
-  }
-  70% {
-    box-shadow: 0 0 0 12px rgba(79, 140, 255, 0);
-    transform: scale(1.04);
-  }
-  100% {
-    box-shadow: 0 0 0 0 rgba(79, 140, 255, 0);
-    transform: scale(0.96);
+@keyframes flat-spin {
+  to {
+    transform: rotate(360deg);
   }
 }
 
@@ -1529,7 +1521,7 @@ input {
   display: grid;
   place-items: center;
   font-size: 10px;
-  font-weight: 700;
+  font-weight: 600;
   border: 1px solid var(--line);
   background: var(--panel);
 }
@@ -1539,28 +1531,27 @@ input {
 }
 
 .pipeline-step.done .step-dot {
-  background: rgba(52, 211, 153, 0.18);
-  border-color: rgba(52, 211, 153, 0.5);
+  background: rgba(52, 211, 153, 0.12);
+  border-color: rgba(52, 211, 153, 0.35);
   color: var(--ok);
 }
 
 .pipeline-step.active {
-  color: #fff;
+  color: var(--text);
   font-weight: 600;
 }
 
 .pipeline-step.active .step-dot {
-  background: linear-gradient(135deg, var(--accent), var(--accent-2));
-  border-color: transparent;
-  color: #fff;
-  box-shadow: 0 0 12px rgba(79, 140, 255, 0.55);
+  background: rgba(79, 140, 255, 0.16);
+  border-color: var(--accent);
+  color: var(--text);
 }
 
 .pipeline-bar {
   position: relative;
-  height: 6px;
+  height: 4px;
   border-radius: 999px;
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.08);
   overflow: hidden;
 }
 
@@ -1568,12 +1559,12 @@ input {
   display: block;
   height: 100%;
   border-radius: inherit;
-  background: linear-gradient(90deg, var(--accent), var(--accent-2), var(--ok));
+  background: var(--accent);
   transition: width 0.35s ease;
 }
 
 .pipeline-bar.indeterminate span {
-  width: 42%;
+  width: 36%;
   animation: pipeline-slide 1.35s ease-in-out infinite;
 }
 
@@ -1582,7 +1573,7 @@ input {
     transform: translateX(-100%);
   }
   100% {
-    transform: translateX(260%);
+    transform: translateX(280%);
   }
 }
 
@@ -1591,7 +1582,7 @@ input {
   flex-direction: column;
   gap: 6px;
   padding-top: 6px;
-  border-top: 1px dashed rgba(255, 255, 255, 0.12);
+  border-top: 1px solid var(--line);
 }
 
 .active-reel-row {
@@ -1614,12 +1605,12 @@ input {
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  font-size: 10px;
-  padding: 2px 8px;
-  border-radius: 999px;
-  background: rgba(79, 140, 255, 0.16);
-  border: 1px solid rgba(79, 140, 255, 0.35);
-  color: #cfe0ff;
+  font-size: 10.5px;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  color: var(--muted);
   white-space: nowrap;
 }
 
@@ -1628,5 +1619,4 @@ input {
   height: 5px;
   border-radius: 50%;
   background: var(--accent);
-  animation: ai-pulse 1.2s ease-out infinite;
 }

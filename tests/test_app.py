@@ -703,3 +703,41 @@ def test_export_uses_strict_sandbox_and_self_scaling_script(db):
     assert "contentDocument" not in exported
     assert "/api/animation-assets/" not in exported
 
+
+def test_feed_items_appends_new_reels_at_bottom(db):
+    seed_library()
+    topics = records.replace_topics([
+        make_topic(title="Older Topic").model_dump(),
+        make_topic(title="Newer Topic").model_dump(),
+    ], initial_batch=2)
+    older_id, newer_id = topics[0]["id"], topics[1]["id"]
+    records.set_topic_skill(older_id, "graph")
+    records.set_topic_skill(newer_id, "sims")
+
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(older_id),
+        "Older Reel",
+        [{"narration": "First.", "start": 0.0, "duration": 3.0}],
+        html=VALID_HTML,
+    )
+    older = bundles.get_bundle(older_id)
+    older["created_at"] = "2026-01-01T00:00:00+00:00"
+    bundles._write_bundle(older)
+
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(newer_id),
+        "Newer Reel",
+        [{"narration": "Second.", "start": 0.0, "duration": 3.0}],
+        html=VALID_HTML,
+    )
+    newer = bundles.get_bundle(newer_id)
+    newer["created_at"] = "2026-01-02T00:00:00+00:00"
+    bundles._write_bundle(newer)
+
+    items = bundles.feed_items()
+    assert [item["bundle_id"] for item in items] == [older_id, newer_id]
+

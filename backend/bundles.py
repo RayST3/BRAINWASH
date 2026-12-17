@@ -153,5 +153,5 @@ def feed_items() -> list[dict]:
             "score": round(score, 3),
             "created_at": bundle["created_at"],
         })
-    items.sort(key=lambda item: item["score"], reverse=True)
+    items.sort(key=lambda item: (item["created_at"], item["bundle_id"]))
     return items
