@@ -666,3 +666,40 @@ def test_allowed_hosts_and_origins_env_configuration(db, monkeypatch):
     monkeypatch.setenv("ALLOWED_ORIGINS", "*")
     with TestClient(main.app) as client:
         assert client.get("/api/health", headers={"Origin": "https://any.example.com"}).status_code == 200
+
+
+def test_cache_stats_prefers_script_usage_over_html_tokens(db):
+    seed_library()
+    topics = records.replace_topics([make_topic().model_dump()], initial_batch=1)
+    tid = topics[0]["id"]
+    records.set_topic_status(tid, "ready")
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(tid),
+        "Cached Reel",
+        [{"narration": "Beat 1.", "start": 0.0, "duration": 4.0}],
+        html=VALID_HTML,
+        usage={"input_tokens": 1000, "cache_read_tokens": 900, "output_tokens": 100},
+        script_usage={"input_tokens": 500, "cache_read_tokens": 450, "output_tokens": 50},
+    )
+    stats = records.cache_stats()
+    assert stats["input_tokens"] == 500
+    assert stats["cache_read_tokens"] == 450
+    assert stats["cache_pct"] == 90
+
+
+def test_export_uses_strict_sandbox_and_self_scaling_script(db):
+    from backend import export as bundle_export
+
+    exported = bundle_export.build_standalone_html({
+        "title": "Strict Sandbox Reel",
+        "html": "<!doctype html><html><body><div id='stage'>hi</div></body></html>",
+        "scenes": [{"narration": "Hello world.", "start": 0.0, "duration": 3.0}],
+    })
+    assert 'sandbox="allow-scripts"' in exported
+    assert "allow-same-origin" not in exported
+    assert "savantScaled" in exported
+    assert "contentDocument" not in exported
+    assert "/api/animation-assets/" not in exported
+

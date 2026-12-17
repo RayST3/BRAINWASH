@@ -93,54 +93,22 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
     return () => cancelAnimationFrame(rafRef.current);
   }, [active, playing, scene, total, beatStart]);
 
-  const fitStage = () => {
-    const win = iframeRef.current?.contentWindow;
-    const doc = iframeRef.current?.contentDocument;
-    if (!win || !doc || !doc.body) return;
-    const vw = win.innerWidth;
-    const vh = win.innerHeight;
-    if (!vw || !vh) return;
-    for (const el of doc.body.children) {
-      if (el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "SVG" || el.tagName === "CANVAS") continue;
-      const w = el.offsetWidth;
-      const h = el.offsetHeight;
-      if (w > vw + 4 || h > vh + 4) {
-        const scale = Math.min(vw / w, vh / h);
-        el.dataset.savantScaled = "1";
-        el.style.position = "fixed";
-        el.style.top = "50%";
-        el.style.left = "50%";
-        el.style.transformOrigin = "center center";
-        el.style.transform = `translate(-50%, -50%) scale(${scale})`;
-      } else if (el.dataset.savantScaled) {
-        delete el.dataset.savantScaled;
-        el.style.position = "";
-        el.style.top = "";
-        el.style.left = "";
-        el.style.transformOrigin = "";
-        el.style.transform = "";
-      }
-    }
+  const withFitStage = (html) => {
+    if (!html) return html;
+    const script = `<script>(function(){function fit(){if(!document.body)return;var vw=window.innerWidth,vh=window.innerHeight;if(!vw||!vh)return;for(var i=0;i<document.body.children.length;i++){var el=document.body.children[i];if(el.tagName==="SCRIPT"||el.tagName==="STYLE"||el.tagName==="SVG"||el.tagName==="CANVAS")continue;var w=el.offsetWidth,h=el.offsetHeight;if(w>vw+4||h>vh+4){var s=Math.min(vw/w,vh/h);el.dataset.savantScaled="1";el.style.position="fixed";el.style.top="50%";el.style.left="50%";el.style.transformOrigin="center center";el.style.transform="translate(-50%,-50%) scale("+s+")";}else if(el.dataset.savantScaled){delete el.dataset.savantScaled;el.style.position="";el.style.top="";el.style.left="";el.style.transformOrigin="";el.style.transform="";}}}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",fit);else fit();window.addEventListener("load",fit);window.addEventListener("resize",fit);})();</script>`;
+    return html.includes("</body>") ? html.replace("</body>", `${script}</body>`) : `${html}${script}`;
   };
 
-  useEffect(() => {
-    if (!active || !readySize) return;
-    window.addEventListener("resize", fitStage);
-    return () => window.removeEventListener("resize", fitStage);
-  }, [active, readySize]);
-
   const seekCurrent = () => {
-    fitStage();
     const win = iframeRef.current?.contentWindow;
     if (!win) return;
     win.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
     requestAnimationFrame(() => {
-      fitStage();
       iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
     });
   };
 
-  const frameHtml = continuous ? bundle.html : (scene?.html || "");
+  const frameHtml = withFitStage(continuous ? bundle.html : (scene?.html || ""));
 
   return (
     <div ref={containerRef} className="scene-player" onClick={() => setPlaying((value) => !value)}>
@@ -158,7 +126,7 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
           className="scene-frame"
           style={frameStyle}
           title={continuous ? bundle.title : `scene ${sceneIndex + 1}`}
-          sandbox="allow-scripts allow-same-origin"
+          sandbox="allow-scripts"
           srcDoc={frameHtml}
           onLoad={seekCurrent}
         />

@@ -572,7 +572,8 @@ async def generate_reel(topic_id: str) -> None:
         for scene in scenes:
             scene.pop("visual_cue", None)
         saved_topic = {**topic, "skill": skill}
-        total_usage = _merge_usage(_usage(script_run), _usage(html_run))
+        script_usage = _usage(script_run)
+        total_usage = _merge_usage(script_usage, _usage(html_run))
         bundles.save_bundle(
             records.get_library_state(),
             records.library_stats(),
@@ -582,6 +583,7 @@ async def generate_reel(topic_id: str) -> None:
             total_usage,
             html=html,
             verified=True,
+            script_usage=script_usage,
         )
         records.set_topic_status(topic_id, "ready")
         publish({

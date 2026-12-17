@@ -310,7 +310,7 @@ def cache_stats() -> dict:
     total_cached += int(curr.get("cache_read_tokens") or 0)
 
     for bundle in _all_bundles():
-        usage = bundle.get("usage") or {}
+        usage = bundle.get("script_usage") or bundle.get("usage") or {}
         total_in += int(usage.get("input_tokens") or 0)
         total_cached += int(usage.get("cache_read_tokens") or 0)
         for comment in bundle.get("comments") or []:

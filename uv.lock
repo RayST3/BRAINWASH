@@ -2535,6 +2535,7 @@ dependencies = [
     { name = "fastapi" },
     { name = "google-genai" },
     { name = "groq" },
+    { name = "httpx" },
     { name = "openai" },
     { name = "pocket-tts" },
     { name = "pymupdf" },
@@ -2543,11 +2544,11 @@ dependencies = [
     { name = "soundfile" },
     { name = "tokenizers" },
     { name = "uvicorn" },
+    { name = "websockets" },
 ]
 
 [package.dev-dependencies]
 dev = [
-    { name = "httpx" },
     { name = "pytest" },
 ]
 
@@ -2557,6 +2558,7 @@ requires-dist = [
     { name = "fastapi", specifier = ">=0.115,<1" },
     { name = "google-genai", specifier = ">=1.0" },
     { name = "groq", specifier = ">=0.18" },
+    { name = "httpx", specifier = ">=0.28,<1" },
     { name = "openai", specifier = ">=1.68,<3" },
     { name = "pocket-tts", specifier = ">=4.0.1" },
     { name = "pymupdf", specifier = ">=1.25" },
@@ -2565,13 +2567,11 @@ requires-dist = [
     { name = "soundfile", specifier = ">=0.14.0" },
     { name = "tokenizers", specifier = "<1" },
     { name = "uvicorn", specifier = ">=0.34,<1" },
+    { name = "websockets", specifier = ">=13" },
 ]
 
 [package.metadata.requires-dev]
-dev = [
-    { name = "httpx", specifier = ">=0.28,<1" },
-    { name = "pytest", specifier = ">=8,<10" },
-]
+dev = [{ name = "pytest", specifier = ">=8,<10" }]
 
 [[package]]
 name = "scipy"

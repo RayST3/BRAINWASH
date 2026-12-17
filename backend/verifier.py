@@ -3,6 +3,7 @@
 import asyncio
 import base64
 import http.server
+import json
 import logging
 import os
 import shutil
@@ -128,30 +129,33 @@ async def verify_scenes(html: str, scenes: list[dict], min_visible: int = 250, m
             pass
 
     async with _verify_semaphore:
-        httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), AssetHandler)
-        http_port = httpd.server_address[1]
-        server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
-        server_thread.start()
-
-        dbg_port = _free_port()
-        user_data = tempfile.mkdtemp(prefix="savant_verify_")
-        proc = subprocess.Popen(
-            [
-                browser,
-                "--headless=new",
-                "--enable-webgl",
-                "--use-gl=angle",
-                "--use-angle=swiftshader",
-                f"--remote-debugging-port={dbg_port}",
-                f"--user-data-dir={user_data}",
-                "--window-size=390,710",
-                "about:blank",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        httpd = None
+        user_data = None
+        proc = None
         errors: list[str] = []
         try:
+            httpd = socketserver.ThreadingTCPServer(("127.0.0.1", 0), AssetHandler)
+            http_port = httpd.server_address[1]
+            server_thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+            server_thread.start()
+
+            dbg_port = _free_port()
+            user_data = tempfile.mkdtemp(prefix="savant_verify_")
+            proc = subprocess.Popen(
+                [
+                    browser,
+                    "--headless=new",
+                    "--enable-webgl",
+                    "--use-gl=angle",
+                    "--use-angle=swiftshader",
+                    f"--remote-debugging-port={dbg_port}",
+                    f"--user-data-dir={user_data}",
+                    "--window-size=390,710",
+                    "about:blank",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
             page_ws = None
             async with httpx.AsyncClient() as client:
                 for _ in range(40):
@@ -178,12 +182,10 @@ async def verify_scenes(html: str, scenes: list[dict], min_visible: int = 250, m
                     nonlocal msg_id
                     msg_id += 1
                     cid = msg_id
-                    await ws.send(
-                        __import__("json").dumps({"id": cid, "method": method, "params": params or {}})
-                    )
+                    await ws.send(json.dumps({"id": cid, "method": method, "params": params or {}}))
                     while True:
                         raw = await asyncio.wait_for(ws.recv(), timeout=15.0)
-                        data = __import__("json").loads(raw)
+                        data = json.loads(raw)
                         if data.get("id") == cid:
                             return data
                         if data.get("method") == "Runtime.exceptionThrown":
@@ -233,7 +235,7 @@ async def verify_scenes(html: str, scenes: list[dict], min_visible: int = 250, m
                 for idx, scene in enumerate(scenes):
                     start = float(scene.get("start") or 0.0)
                     dur = max(0.5, float(scene.get("duration") or 1.0))
-                    samples = [round(start + dur * frac, 3) for frac in (0.08, 0.42, 0.80)]
+                    samples = [round(start + dur * frac, 3) for frac in (0.01, 0.38, 0.78)]
                     frames: list[bytes] = []
                     for ts in samples:
                         await cdp("Runtime.evaluate", {"expression": f"window.renderAt({ts})"})
@@ -264,14 +266,17 @@ async def verify_scenes(html: str, scenes: list[dict], min_visible: int = 250, m
             if errors:
                 raise ValueError("; ".join(errors))
         finally:
-            try:
-                proc.terminate()
-                proc.wait(timeout=3)
-            except Exception:
+            if proc is not None:
                 try:
-                    proc.kill()
+                    proc.terminate()
+                    proc.wait(timeout=3)
                 except Exception:
-                    pass
-            httpd.shutdown()
-            httpd.server_close()
-            shutil.rmtree(user_data, ignore_errors=True)
+                    try:
+                        proc.kill()
+                    except Exception:
+                        pass
+            if httpd is not None:
+                httpd.shutdown()
+                httpd.server_close()
+            if user_data:
+                shutil.rmtree(user_data, ignore_errors=True)

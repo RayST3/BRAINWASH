@@ -68,8 +68,30 @@ def export_filename(title: str) -> str:
     return f"{slug or 'savant-reel'}.html"
 
 
+_FIT_STAGE_SCRIPT = (
+    "<script>(function(){function fit(){if(!document.body)return;var vw=window.innerWidth,vh=window.innerHeight;"
+    "if(!vw||!vh)return;for(var i=0;i<document.body.children.length;i++){var el=document.body.children[i];"
+    "if(el.tagName===\"SCRIPT\"||el.tagName===\"STYLE\"||el.tagName===\"SVG\"||el.tagName===\"CANVAS\")continue;"
+    "var w=el.offsetWidth,h=el.offsetHeight;if(w>vw+4||h>vh+4){var s=Math.min(vw/w,vh/h);"
+    "el.dataset.savantScaled=\"1\";el.style.position=\"fixed\";el.style.top=\"50%\";el.style.left=\"50%\";"
+    "el.style.transformOrigin=\"center center\";el.style.transform=\"translate(-50%,-50%) scale(\"+s+\")\";}"
+    "else if(el.dataset.savantScaled){delete el.dataset.savantScaled;el.style.position=\"\";el.style.top=\"\";"
+    "el.style.left=\"\";el.style.transformOrigin=\"\";el.style.transform=\"\";}}}"
+    "if(document.readyState===\"loading\")document.addEventListener(\"DOMContentLoaded\",fit);else fit();"
+    "window.addEventListener(\"load\",fit);window.addEventListener(\"resize\",fit);})();</script>"
+)
+
+
+def _inject_fit_stage(scene_html: str) -> str:
+    if not scene_html:
+        return scene_html
+    if "</body>" in scene_html:
+        return scene_html.replace("</body>", f"{_FIT_STAGE_SCRIPT}</body>", 1)
+    return f"{scene_html}{_FIT_STAGE_SCRIPT}"
+
+
 def build_standalone_html(bundle: dict) -> str:
-    scene_html = _inline_assets(bundle.get("html") or "")
+    scene_html = _inject_fit_stage(_inline_assets(bundle.get("html") or ""))
     scenes_payload = []
     for scene in bundle.get("scenes") or []:
         text = str(scene.get("narration") or "")
@@ -135,7 +157,7 @@ def build_standalone_html(bundle: dict) -> str:
 <body>
 <div class="shell" id="shell">
   <div class="bars" id="bars"></div>
-  <iframe id="frame" sandbox="allow-scripts allow-same-origin" title="{title}"></iframe>
+  <iframe id="frame" sandbox="allow-scripts" title="{title}"></iframe>
   <div class="top"><span class="badge">{chapter_ref}</span><span class="chip">{skill} · {library_title}</span></div>
   <div class="title"><h1>{title}</h1><p>{token_str} tokens · {sources} sources · 0 RAG · Exported Savant Reel</p></div>
   <div class="paused" id="paused">▶</div>
@@ -238,40 +260,9 @@ function seek() {{
   frame.contentWindow.postMessage({{ type: "seek", time: sc.start + elapsed }}, "*");
 }}
 
-function fitStage() {{
-  const win = frame.contentWindow;
-  const doc = frame.contentDocument;
-  if (!win || !doc || !doc.body) return;
-  const vw = win.innerWidth, vh = win.innerHeight;
-  if (!vw || !vh) return;
-  for (const el of doc.body.children) {{
-    if (el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "SVG" || el.tagName === "CANVAS") continue;
-    const w = el.offsetWidth, h = el.offsetHeight;
-    if (w > vw + 4 || h > vh + 4) {{
-      const scale = Math.min(vw / w, vh / h);
-      el.dataset.savantScaled = "1";
-      el.style.position = "fixed";
-      el.style.top = "50%";
-      el.style.left = "50%";
-      el.style.transformOrigin = "center center";
-      el.style.transform = `translate(-50%, -50%) scale(${{scale}})`;
-    }} else if (el.dataset.savantScaled) {{
-      delete el.dataset.savantScaled;
-      el.style.position = "";
-      el.style.top = "";
-      el.style.left = "";
-      el.style.transformOrigin = "";
-      el.style.transform = "";
-    }}
-  }}
-}}
-
-window.addEventListener("resize", fitStage);
-
 frame.addEventListener("load", () => {{
-  fitStage();
   seek();
-  requestAnimationFrame(() => {{ fitStage(); seek(); }});
+  requestAnimationFrame(seek);
 }});
 
 document.getElementById("shell").addEventListener("click", (e) => {{

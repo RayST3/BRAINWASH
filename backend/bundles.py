@@ -25,6 +25,7 @@ def save_bundle(
     usage: dict | None = None,
     html: str | None = None,
     verified: bool = False,
+    script_usage: dict | None = None,
 ) -> dict:
     record = {
         "id": topic["id"],
@@ -45,6 +46,7 @@ def save_bundle(
         "verified": verified,
         "scenes": scenes,
         "usage": usage,
+        "script_usage": script_usage,
         "liked": False,
         "comments": [],
         "created_at": now(),
