@@ -32,6 +32,8 @@ export default function App() {
   const [muted, setMuted] = useState(true);
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
+  const [focusBundleId, setFocusBundleId] = useState("");
+  const [feedView, setFeedView] = useState("all");
   const [error, setError] = useState("");
   const refreshTimer = useRef(0);
 
@@ -90,8 +92,13 @@ export default function App() {
         {tab === "feed" && (
           <Feed
             items={feed}
+            library={library}
             loading={loading}
             muted={muted}
+            view={feedView}
+            onViewChange={setFeedView}
+            focusBundleId={focusBundleId}
+            onFocused={() => setFocusBundleId("")}
             hasMoreTopics={hasPendingTopics}
             onMoreReels={async () => {
               await api.moreReels();
@@ -105,8 +112,18 @@ export default function App() {
         {tab === "library" && (
           <Library
             library={library}
+            feed={feed}
             stage={libraryStage}
             onRefresh={refresh}
+            onOpenInsights={() => {
+              setFeedView("insights");
+              setTab("feed");
+            }}
+            onJumpToReel={(bundleId) => {
+              setFeedView("all");
+              setFocusBundleId(bundleId);
+              setTab("feed");
+            }}
             onUpload={() => setUploadOpen(true)}
           />
         )}

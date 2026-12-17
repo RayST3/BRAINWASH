@@ -51,6 +51,13 @@ const PATHS = {
   ),
   play: <path d="M8 5v14l11-7z" />,
   spark: <path d="M12 3l2 5 5 2-5 2-2 5-2-5-5-2 5-2z" />,
+  share: (
+    <>
+      <path d="M12 3v12" />
+      <path d="m7 8 5-5 5 5" />
+      <path d="M5 14v5a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-5" />
+    </>
+  ),
 };
 
 export default function Icon({ name, size = 22, filled = false }) {

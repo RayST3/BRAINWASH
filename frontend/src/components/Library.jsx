@@ -1,6 +1,6 @@
 import { useState } from "react";
 import { api } from "../api";
-import { formatCount, statusLabel } from "../utils";
+import { collectInsights, computeCacheStats, formatContextFlex, formatCount, kindLabel, statusLabel } from "../utils";
 import Icon from "./Icons";
 
 function megabytes(bytes) {
@@ -24,7 +24,7 @@ function libraryMeter(library) {
   return parts.join(" · ");
 }
 
-export default function Library({ library, stage, onRefresh, onUpload }) {
+export default function Library({ library, feed = [], stage, onRefresh, onOpenInsights, onJumpToReel, onUpload }) {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
 
@@ -44,6 +44,10 @@ export default function Library({ library, stage, onRefresh, onUpload }) {
   const docs = library?.documents || [];
   const topics = library?.topics || [];
   const pendingCount = topics.filter((topic) => topic.status === "pending").length;
+  const stats = computeCacheStats(library, feed);
+  const insights = collectInsights(feed);
+  const contradictionCount = insights.filter((i) => i.kind === "contradiction").length;
+  const gapCount = insights.filter((i) => i.kind === "gap").length;
 
   return (
     <div className="screen-scroll">
@@ -71,6 +75,18 @@ export default function Library({ library, stage, onRefresh, onUpload }) {
             </div>
             <span className={`status status-${library?.status || "idle"}`}>{statusLabel(library?.status || "idle")}</span>
           </header>
+
+          <div className="context-flex-box">
+            <div className="context-flex-row">
+              <strong>{formatContextFlex(library, feed)}</strong>
+              {stats.cachedTokens > 0 && (
+                <span className="cache-badge">{formatCount(stats.cachedTokens)} cached</span>
+              )}
+            </div>
+            <div className="context-meter big">
+              <span style={{ width: `${stats.contextPct}%` }} />
+            </div>
+          </div>
 
           <p className="meter-label">
             {stage && library?.status !== "ready" && library?.status !== "failed"
@@ -109,6 +125,34 @@ export default function Library({ library, stage, onRefresh, onUpload }) {
               Rebuild curriculum
             </button>
           </footer>
+        </article>
+      )}
+
+      {insights.length > 0 && (
+        <article className="pack-card">
+          <header className="pack-head">
+            <div>
+              <h2>Contradictions &amp; Cross-Library Insights</h2>
+              <p className="muted">
+                {insights.length} finding{insights.length === 1 ? "" : "s"} ({contradictionCount} contradictions · {gapCount} gaps)
+              </p>
+            </div>
+            {onOpenInsights && (
+              <button className="hud-jump" onClick={onOpenInsights}>Open board →</button>
+            )}
+          </header>
+          <div className="insight-cards">
+            {insights.slice(0, 2).map((ins, idx) => (
+              <button
+                key={`${ins.bundleId}-${idx}`}
+                className="insight-preview"
+                onClick={() => onJumpToReel?.(ins.bundleId)}
+              >
+                <span className={`kind-badge kind-${ins.kind}`}>{kindLabel(ins.kind)}</span>
+                <span className="insight-preview-text">{ins.text}</span>
+              </button>
+            ))}
+          </div>
         </article>
       )}
 

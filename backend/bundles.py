@@ -140,6 +140,7 @@ def feed_items() -> list[dict]:
             "title": bundle["title"],
             "topic_title": bundle.get("topic_title"),
             "concept_summary": bundle.get("concept_summary"),
+            "faux_comments": bundle.get("faux_comments") or [],
             "faux_comment_count": faux_count,
             "comment_count": faux_count + user_count,
             "skill": bundle["skill"],

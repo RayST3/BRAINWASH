@@ -104,7 +104,7 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
           ref={iframeRef}
           className="scene-frame"
           title={continuous ? bundle.title : `scene ${sceneIndex + 1}`}
-          sandbox="allow-scripts"
+          sandbox="allow-scripts allow-same-origin"
           srcDoc={frameHtml}
           onLoad={seekCurrent}
         />

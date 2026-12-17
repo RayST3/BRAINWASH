@@ -261,6 +261,16 @@ def test_api_library_feed_audio_comments_dms_and_upload(db, monkeypatch):
         feed = client.get("/api/feed").json()
         assert feed[0]["bundle_id"] == bundle["id"]
         assert feed[0]["faux_comment_count"] == 1
+        assert len(feed[0]["faux_comments"]) == 1
+        assert lib["cache_stats"]["context_limit"] == 4_000_000
+        exported = client.get(f"/api/bundles/{bundle['id']}/export")
+        assert exported.status_code == 200
+        assert "text/html" in exported.headers["content-type"]
+        assert 'attachment; filename="reel.html"' == exported.headers["content-disposition"]
+        assert "/api/animation-assets/gsap.min.js" not in exported.text
+        assert "data:audio/wav;base64," in exported.text
+        assert "Nyquist requires 2x max frequency sampling." in exported.text
+        assert client.get("/api/bundles/does-not-exist/export").status_code == 404
         audio = client.get(f"/api/bundles/{bundle['id']}/scenes/0/audio")
         assert audio.status_code == 200
         assert audio.content == b"RIFFfake"
@@ -623,3 +633,27 @@ def test_verify_and_retry_unverified_discards_broken_bundle(db, monkeypatch):
     assert bundles.feed_items() == []
     assert records.get_topic(tid)["status"] == "queued"
     assert requeued_scheduled == [tid]
+
+
+def test_allowed_hosts_and_origins_env_configuration(db, monkeypatch):
+    from backend import app as backend_app
+
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    assert backend_app._allowed_hosts() == ["localhost", "127.0.0.1", "testserver"]
+
+    monkeypatch.setenv("ALLOWED_HOSTS", "demo.example.com, *.trycloudflare.com")
+    assert backend_app._allowed_hosts() == [
+        "localhost", "127.0.0.1", "testserver", "demo.example.com", "*.trycloudflare.com"
+    ]
+
+    monkeypatch.setenv("ALLOWED_HOSTS", "*")
+    assert backend_app._allowed_hosts() == ["*"]
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://demo.example.com/")
+    with TestClient(main.app) as client:
+        assert client.get("/api/health", headers={"Origin": "https://demo.example.com"}).status_code == 200
+        assert client.get("/api/health", headers={"Origin": "https://evil.example.com"}).status_code == 403
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "*")
+    with TestClient(main.app) as client:
+        assert client.get("/api/health", headers={"Origin": "https://any.example.com"}).status_code == 200

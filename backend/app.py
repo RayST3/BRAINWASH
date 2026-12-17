@@ -1,6 +1,7 @@
 import asyncio
 import json
 import logging
+import os
 from contextlib import asynccontextmanager
 from pathlib import Path
 from urllib.parse import urlparse
@@ -11,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, bundles, corpus, narration, pipeline, records, tools
+from . import agents, bundles, corpus, export, narration, pipeline, records, tools
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
@@ -39,18 +40,38 @@ async def lifespan(_app: FastAPI):
     yield
 
 
+def _allowed_hosts() -> list[str]:
+    defaults = ["localhost", "127.0.0.1", "testserver"]
+    raw = (os.environ.get("ALLOWED_HOSTS") or "").strip()
+    if not raw:
+        return defaults
+    entries = [item.strip() for item in raw.split(",") if item.strip()]
+    if "*" in entries:
+        return ["*"]
+    return list(dict.fromkeys([*defaults, *entries]))
+
+
+def _allowed_origins() -> set[str]:
+    defaults = {
+        "http://localhost:8000", "http://127.0.0.1:8000",
+        "http://localhost:5173", "http://127.0.0.1:5173",
+    }
+    raw = (os.environ.get("ALLOWED_ORIGINS") or "").strip()
+    if not raw:
+        return defaults
+    entries = {item.strip().rstrip("/") for item in raw.split(",") if item.strip()}
+    return defaults | entries
+
+
 app = FastAPI(title="Savant Feed", lifespan=lifespan)
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["localhost", "127.0.0.1", "testserver"])
+app.add_middleware(TrustedHostMiddleware, allowed_hosts=_allowed_hosts())
 
 
 @app.middleware("http")
 async def check_origin(request: Request, call_next):
     origin = request.headers.get("origin")
-    allowed = {
-        "http://localhost:8000", "http://127.0.0.1:8000",
-        "http://localhost:5173", "http://127.0.0.1:5173",
-    }
-    if origin and origin != "null" and origin not in allowed:
+    allowed = _allowed_origins()
+    if origin and origin != "null" and "*" not in allowed and origin.rstrip("/") not in allowed:
         return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
     if origin == "null" and not request.url.path.startswith("/api/animation-assets/"):
         return JSONResponse({"detail": "Origin not allowed"}, status_code=403)
@@ -89,6 +110,7 @@ def _library_payload() -> dict:
     return {
         **records.get_library_state(),
         "corpus": records.library_stats(),
+        "cache_stats": records.cache_stats(),
         "documents": records.list_documents(),
         "topics": records.list_topics(),
     }
@@ -197,6 +219,22 @@ def get_bundle(bundle_id: str):
         raise HTTPException(404, "Bundle not found")
     state = records.get_library_state()
     return {**bundle, "library_title": state.get("title") or bundle.get("library_title")}
+
+
+@app.get("/api/bundles/{bundle_id}/export")
+async def export_bundle(bundle_id: str):
+    bundle = bundles.get_bundle(bundle_id)
+    if bundle is None:
+        raise HTTPException(404, "Bundle not found")
+    state = records.get_library_state()
+    enriched = {**bundle, "library_title": state.get("title") or bundle.get("library_title")}
+    content = await asyncio.to_thread(export.build_standalone_html, enriched)
+    filename = export.export_filename(enriched.get("title") or bundle_id)
+    return Response(
+        content=content,
+        media_type="text/html; charset=utf-8",
+        headers={"Content-Disposition": f'attachment; filename="{filename}"'},
+    )
 
 
 @app.post("/api/bundles/{bundle_id}/like")

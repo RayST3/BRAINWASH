@@ -289,6 +289,40 @@ def library_stats() -> dict:
     }
 
 
+def cache_stats() -> dict:
+    from .bundles import _all_bundles
+
+    total_in = 0
+    total_cached = 0
+    state = get_library_state()
+    curr = state.get("curriculum_usage") or {}
+    total_in += int(curr.get("input_tokens") or 0)
+    total_cached += int(curr.get("cache_read_tokens") or 0)
+
+    for bundle in _all_bundles():
+        usage = bundle.get("usage") or {}
+        total_in += int(usage.get("input_tokens") or 0)
+        total_cached += int(usage.get("cache_read_tokens") or 0)
+        for comment in bundle.get("comments") or []:
+            c_usage = comment.get("usage") or {}
+            total_in += int(c_usage.get("input_tokens") or 0)
+            total_cached += int(c_usage.get("cache_read_tokens") or 0)
+
+    for thread in list_dms():
+        for msg in thread.get("messages") or []:
+            m_usage = msg.get("usage") or {}
+            total_in += int(m_usage.get("input_tokens") or 0)
+            total_cached += int(m_usage.get("cache_read_tokens") or 0)
+
+    cache_pct = round((total_cached / total_in) * 100) if total_in > 0 else 0
+    return {
+        "input_tokens": total_in,
+        "cache_read_tokens": total_cached,
+        "cache_pct": min(100, max(0, cache_pct)),
+        "context_limit": 4_000_000,
+    }
+
+
 def list_documents() -> list[dict]:
     return sorted(_all(DOC), key=lambda item: item["added_at"], reverse=True)
 
