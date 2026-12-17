@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { kindLabel, usageLabel } from "../utils";
+import MarkdownText from "./MarkdownText";
 
 export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
   const [fauxComments, setFauxComments] = useState([]);
@@ -70,7 +71,7 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
                 <strong style={{ fontSize: 12 }}>{comment.author}</strong>
                 <span className={`kind-badge kind-${comment.kind}`}>{kindLabel(comment.kind)}</span>
               </div>
-              <p className="comment-a" style={{ marginTop: 0 }}>{comment.text}</p>
+              <MarkdownText text={comment.text} className="comment-a" />
               {(comment.receipts || []).map((receipt, ri) => (
                 <p key={ri} className="muted small" style={{ margin: "4px 0 0" }}>
                   {receipt.source} · {receipt.location}: “{receipt.quote}”
@@ -86,7 +87,7 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
           {comments.map((comment, index) => (
             <article className="comment" key={`user-${index}`}>
               <p className="comment-q">{comment.question}</p>
-              <p className="comment-a">{comment.answer}</p>
+              <MarkdownText text={comment.answer} className="comment-a" />
               {comment.usage && <span className="usage-pill">{usageLabel(comment.usage)}</span>}
             </article>
           ))}

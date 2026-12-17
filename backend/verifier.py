@@ -144,7 +144,7 @@ async def verify_scenes(html: str, scenes: list[dict], min_visible: int = 250, m
                 "--use-angle=swiftshader",
                 f"--remote-debugging-port={dbg_port}",
                 f"--user-data-dir={user_data}",
-                "--window-size=430,760",
+                "--window-size=390,710",
                 "about:blank",
             ],
             stdout=subprocess.DEVNULL,
@@ -208,6 +208,27 @@ async def verify_scenes(html: str, scenes: list[dict], min_visible: int = 250, m
                 )
                 if not has_fn.get("result", {}).get("result", {}).get("value"):
                     raise ValueError("window.renderAt is not defined at runtime")
+
+                overflow_check = await cdp(
+                    "Runtime.evaluate",
+                    {
+                        "expression": """(() => {
+                            const vw = window.innerWidth, vh = window.innerHeight;
+                            for (const el of document.body ? document.body.children : []) {
+                                if (el.tagName === 'SCRIPT' || el.tagName === 'STYLE') continue;
+                                const r = el.getBoundingClientRect();
+                                if (r.width > vw + 8 || r.height > vh + 8) {
+                                    return `Stage element <${el.tagName.toLowerCase()}> (${Math.round(r.width)}x${Math.round(r.height)}) overflows viewport (${vw}x${vh})`;
+                                }
+                            }
+                            return null;
+                        })()""",
+                        "returnByValue": True,
+                    },
+                )
+                overflow_msg = overflow_check.get("result", {}).get("result", {}).get("value")
+                if overflow_msg:
+                    errors.append(overflow_msg)
 
                 for idx, scene in enumerate(scenes):
                     start = float(scene.get("start") or 0.0)

@@ -261,6 +261,7 @@ def get_library_state() -> dict:
         "status": "idle",
         "error": None,
         "curriculum_usage": None,
+        "started_at": None,
         "updated_at": now(),
     })
 
@@ -273,7 +274,16 @@ def update_library_state(**fields) -> dict:
 
 
 def set_library_status(status: str, error: str | None = None) -> dict:
-    return update_library_state(status=status, error=error)
+    state = get_library_state()
+    fields: dict = {"status": status, "error": error}
+    if status == "processing":
+        fields["started_at"] = now()
+    elif status == "generating":
+        if not state.get("started_at"):
+            fields["started_at"] = now()
+    else:
+        fields["started_at"] = None
+    return update_library_state(**fields)
 
 
 def library_stats() -> dict:

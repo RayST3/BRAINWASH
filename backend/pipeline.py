@@ -85,7 +85,7 @@ def schedule_batch(count: int = 4) -> list[str]:
 
 # --- Helpers ---------------------------------------------------------------
 
-async def _run_agent(agent, *args, label: str = "agent", **kwargs):
+async def _run_agent(agent, *args, label: str = "agent", on_progress=None, **kwargs):
     started = time.perf_counter()
     result = agent.arun(*args, stream=True, yield_run_output=True, **kwargs)
     if hasattr(result, "__aiter__"):
@@ -93,9 +93,10 @@ async def _run_agent(agent, *args, label: str = "agent", **kwargs):
         last = None
         streamed_chars = 0
         last_log = started
+        last_emit = started
 
         async def _consume():
-            nonlocal run, last, streamed_chars, last_log
+            nonlocal run, last, streamed_chars, last_log, last_emit
             async for item in result:
                 last = item
                 if type(item).__name__ == "RunContentEvent" and getattr(item, "content", None):
@@ -107,13 +108,16 @@ async def _run_agent(agent, *args, label: str = "agent", **kwargs):
                     else:
                         logger.info("[%s] reasoning / reading (%.0fs)...", label, now_t - started)
                     last_log = now_t
+                if on_progress and now_t - last_emit >= 3.0:
+                    on_progress(streamed_chars, now_t - started)
+                    last_emit = now_t
                 if getattr(item, "status", None) is not None or getattr(item, "run_id", None) is not None:
                     run = item
 
         consumer = asyncio.create_task(_consume())
         try:
             while not consumer.done():
-                done, _ = await asyncio.wait({consumer}, timeout=10.0)
+                done, _ = await asyncio.wait({consumer}, timeout=3.5)
                 if not done:
                     now_t = time.perf_counter()
                     if now_t - last_log >= 9.5:
@@ -122,6 +126,9 @@ async def _run_agent(agent, *args, label: str = "agent", **kwargs):
                         else:
                             logger.info("[%s] waiting on model (%.0fs)...", label, now_t - started)
                         last_log = now_t
+                    if on_progress and now_t - last_emit >= 3.0:
+                        on_progress(streamed_chars, now_t - started)
+                        last_emit = now_t
             await consumer
         finally:
             if not consumer.done():
@@ -246,8 +253,10 @@ def _html_prompt(topic: dict, title: str, scenes: list[dict]) -> str:
         f"Topic scope: {topic.get('chapter_ref', 'Library')}\n"
         f"Total duration: {total_duration:.2f}s\n\n"
         f"Beat schedule (sync window.renderAt(time) to these exact timestamps):\n{timeline}\n\n"
-        f"Key facts to visualize accurately (keep labels crisp):\n{facts}\n\n"
-        "Write the complete self-contained HTML document now."
+        f"Key facts to visualize accurately (keep labels crisp, 2-5 words):\n{facts}\n\n"
+        "Layout requirement: Place ALL foreground graphics, tables, HUD elements, and labels strictly inside the mobile-portrait "
+        "safe center stage (top 23%..75%, left 6%..80%; SVG x=44..580, y=295..965). Do NOT draw duplicate top headers, timers, "
+        "or bottom captions/subtitles. Write the complete self-contained HTML document now."
     )
 
 
@@ -266,7 +275,11 @@ async def _prepare_document(doc: dict) -> None:
         try:
             size_mb = path.stat().st_size / (1024 * 1024)
             logger.info("[library] Extracting text from %s (%.1f MB)...", filename, size_mb)
-            publish({"type": "library_progress", "stage": f"Extracting text from {filename} ({size_mb:.1f} MB)..."})
+            publish({
+                "type": "library_progress",
+                "phase": "prepare",
+                "stage": f"Extracting text from {filename} ({size_mb:.1f} MB)...",
+            })
             t0 = time.perf_counter()
             filename = await asyncio.to_thread(records.convert_to_text, doc_id)
             path = records.get_source_path(filename)
@@ -281,7 +294,11 @@ async def _prepare_document(doc: dict) -> None:
         return
     try:
         logger.info("[library] Uploading %s to Savant Files API...", filename)
-        publish({"type": "library_progress", "stage": f"Uploading {filename} to Savant..."})
+        publish({
+            "type": "library_progress",
+            "phase": "prepare",
+            "stage": f"Uploading {filename} to Savant Files API...",
+        })
         t0 = time.perf_counter()
         await asyncio.to_thread(records.ensure_uploaded, doc_id)
         logger.info("[library] Ready on Savant Files API: %s (%.1fs)", filename, time.perf_counter() - t0)
@@ -289,7 +306,11 @@ async def _prepare_document(doc: dict) -> None:
         if suffix != ".pdf":
             raise
         logger.warning("Savant did not finish processing %s; extracting its text locally", filename)
-        publish({"type": "library_progress", "stage": f"Extracting text locally from {filename}..."})
+        publish({
+            "type": "library_progress",
+            "phase": "prepare",
+            "stage": f"Extracting text locally from {filename}...",
+        })
         converted = await asyncio.to_thread(records.convert_to_text, doc_id)
         publish({"type": "source_converted", "filename": converted})
         converted_path = records.get_source_path(converted)
@@ -313,7 +334,11 @@ async def sync_library() -> None:
     try:
         agents.require_api_key()
         logger.info("[library] Preparing %d document(s)...", len(docs))
-        publish({"type": "library_uploading"})
+        publish({
+            "type": "library_uploading",
+            "phase": "prepare",
+            "stage": f"Preparing {len(docs)} source document{'s' if len(docs) == 1 else ''}...",
+        })
         await _prepare_uploads()
         stats = records.library_stats()
         agent = agents.curriculum_agent(uuid.uuid4().hex[:8])
@@ -322,8 +347,38 @@ async def sync_library() -> None:
             "[library] Mapping curriculum outline across full library (~%d text tokens, %d file(s), %d image(s))...",
             stats["tokens"], len(files), len(images),
         )
-        publish({"type": "library_progress", "stage": "Reading whole library and mapping topic roadmap..."})
-        run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label="curriculum"))
+        scope_parts = []
+        if stats["tokens"]:
+            scope_parts.append(f"~{stats['tokens']:,} text tokens")
+        if files:
+            scope_parts.append(f"{len(files)} full PDF/file{'s' if len(files) == 1 else ''}")
+        if images:
+            scope_parts.append(f"{len(images)} image{'s' if len(images) == 1 else ''}")
+        scope_label = " + ".join(scope_parts) or "library"
+
+        publish({
+            "type": "library_progress",
+            "phase": "curriculum",
+            "stage": "SubQ Savant is reading your entire library in memory (0 RAG)...",
+            "detail": f"Context loaded: {scope_label}",
+        })
+
+        def _curriculum_heartbeat(chars: int, elapsed_s: float) -> None:
+            detail = (
+                f"Writing topic roadmap ({chars:,} chars · {elapsed_s:.0f}s)"
+                if chars
+                else f"Reading {scope_label} and connecting chapters ({elapsed_s:.0f}s)"
+            )
+            publish({
+                "type": "library_progress",
+                "phase": "curriculum",
+                "stage": "Mapping curriculum & cross-library links...",
+                "detail": detail,
+            })
+
+        run = await agents.with_backoff(
+            lambda: _run_agent(agent, prompt, files=files, images=images, label="curriculum", on_progress=_curriculum_heartbeat)
+        )
         result = run.content
         if not isinstance(result, (CurriculumOutline, CurriculumPlan)) or not result.topics:
             raise ValueError("Savant returned no curriculum topics")
@@ -349,7 +404,12 @@ async def sync_library() -> None:
     queued = [topic for topic in saved if topic["status"] == "queued"]
     logger.info("[library] Mapped %d topics; generating first %d reels...", len(saved), len(queued))
     records.set_library_status("generating")
-    publish({"type": "library_progress", "stage": f"Generating first {len(queued)} of {len(saved)} reels..."})
+    publish({
+        "type": "library_progress",
+        "phase": "reels",
+        "stage": f"Mapped {len(saved)} topics — producing first {len(queued)} reels...",
+        "detail": f"0 of {len(queued)} reels ready",
+    })
     publish({
         "type": "curriculum_ready",
         "topics": [{"id": t["id"], "title": t["title"], "chapter_ref": t["chapter_ref"]} for t in saved],
@@ -384,8 +444,26 @@ async def generate_reel(topic_id: str) -> None:
             if attempt:
                 prompt += "\n\nYour previous response was invalid. Return 3-4 beats (each with narration and visual_cue) and concrete key_facts."
             async with _reel_semaphore:
+                publish({
+                    "type": "reel_progress",
+                    "topic_id": topic_id,
+                    "step": "script",
+                    "stage": "Scripting & extracting receipts...",
+                })
                 attempt_run = await agents.with_backoff(
-                    lambda: _run_agent(script_agent, prompt, files=files, images=images, label=f"script {short}")
+                    lambda: _run_agent(
+                        script_agent,
+                        prompt,
+                        files=files,
+                        images=images,
+                        label=f"script {short}",
+                        on_progress=lambda chars, sec: publish({
+                            "type": "reel_progress",
+                            "topic_id": topic_id,
+                            "step": "script",
+                            "stage": f"Scripting ({chars:,} chars, {sec:.0f}s)..." if chars else f"Reading cached book ({sec:.0f}s)...",
+                        }),
+                    )
                 )
             try:
                 candidate = attempt_run.content
@@ -411,6 +489,12 @@ async def generate_reel(topic_id: str) -> None:
         if script_run is None or script is None:
             raise last_error or ValueError("The reel script agent returned no beats")
 
+        publish({
+            "type": "reel_progress",
+            "topic_id": topic_id,
+            "step": "audio",
+            "stage": "Synthesizing Pocket TTS narration...",
+        })
         durations = await asyncio.gather(*(_measure_beat_duration(beat.narration.strip()) for beat in script.beats))
         scenes = []
         cursor = 0.0
@@ -448,9 +532,33 @@ async def generate_reel(topic_id: str) -> None:
                     "[reel %s] Generating %s HTML (total %.1fs, primary=%s, fallbacks=%s)...",
                     short, skill, cursor, primary_id, ", ".join(fallback_ids) or "none",
                 )
-                attempt_run = await agents.with_backoff(lambda: _run_agent(html_agent, prompt, label=f"html {short} {skill}"))
+                publish({
+                    "type": "reel_progress",
+                    "topic_id": topic_id,
+                    "step": "html",
+                    "stage": f"Animating {skill} ({cursor:.0f}s)...",
+                })
+                attempt_run = await agents.with_backoff(
+                    lambda: _run_agent(
+                        html_agent,
+                        prompt,
+                        label=f"html {short} {skill}",
+                        on_progress=lambda chars, sec: publish({
+                            "type": "reel_progress",
+                            "topic_id": topic_id,
+                            "step": "html",
+                            "stage": f"Animating {skill} ({chars:,} chars, {sec:.0f}s)..." if chars else f"Designing {skill} scene ({sec:.0f}s)...",
+                        }),
+                    )
+                )
             try:
                 candidate_html = _validate_html(str(attempt_run.content or ""))
+                publish({
+                    "type": "reel_progress",
+                    "topic_id": topic_id,
+                    "step": "verify",
+                    "stage": "Verifying every beat renders...",
+                })
                 await verifier.verify_scenes(candidate_html, scenes)
                 html = candidate_html
                 html_run = attempt_run
@@ -486,7 +594,12 @@ async def generate_reel(topic_id: str) -> None:
         if any(t["status"] in {"queued", "generating"} for t in topics_now):
             ready_count = sum(1 for t in topics_now if t["status"] == "ready")
             active_count = sum(1 for t in topics_now if t["status"] in {"queued", "generating", "ready"})
-            publish({"type": "library_progress", "stage": f"Generated {ready_count} of {active_count} queued reels..."})
+            publish({
+                "type": "library_progress",
+                "phase": "reels",
+                "stage": f"Generating reels ({ready_count} of {active_count} ready)...",
+                "detail": f"{ready_count} of {active_count} reels ready",
+            })
     except Exception as exc:
         logger.exception("Reel generation failed for %s", topic_id)
         records.set_topic_status(topic_id, "failed", str(exc))

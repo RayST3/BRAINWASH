@@ -15,19 +15,26 @@ const TABS = [
 ];
 
 const EVENT_TYPES = new Set([
+  "library_uploading",
   "library_progress",
   "curriculum_ready",
+  "reel_started",
+  "reel_progress",
   "reel_ready",
   "reel_failed",
   "library_ready",
   "library_failed",
 ]);
 
+const EMPTY_PROGRESS = { phase: "", stage: "", detail: "" };
+
 export default function App() {
   const [tab, setTab] = useState("feed");
   const [feed, setFeed] = useState([]);
   const [library, setLibrary] = useState(null);
-  const [libraryStage, setLibraryStage] = useState("");
+  const [libraryProgress, setLibraryProgress] = useState(EMPTY_PROGRESS);
+  const [pipelineStartedAt, setPipelineStartedAt] = useState(0);
+  const [reelStages, setReelStages] = useState({});
   const [skills, setSkills] = useState([]);
   const [muted, setMuted] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -42,6 +49,13 @@ export default function App() {
       const [feedData, libraryData] = await Promise.all([api.feed(), api.library()]);
       setFeed(feedData);
       setLibrary(libraryData);
+      const active = libraryData?.status === "processing" || libraryData?.status === "generating";
+      if (active) {
+        const parsed = libraryData?.started_at ? Date.parse(libraryData.started_at) : NaN;
+        setPipelineStartedAt((prev) => (Number.isFinite(parsed) ? parsed : prev || Date.now()));
+      } else {
+        setPipelineStartedAt(0);
+      }
       setError("");
     } catch (err) {
       setError(err.message);
@@ -59,15 +73,48 @@ export default function App() {
     () =>
       subscribeEvents((event) => {
         if (!EVENT_TYPES.has(event.type)) return;
-        if (event.type === "library_progress") {
-          setLibraryStage(event.stage || "");
+        if (event.type === "library_uploading" || event.type === "library_progress") {
+          setPipelineStartedAt((prev) => prev || Date.now());
+          setLibraryProgress((prev) => ({
+            phase: event.phase || prev.phase || "prepare",
+            stage: event.stage || prev.stage || "Preparing library...",
+            detail: event.detail !== undefined ? event.detail : prev.detail,
+          }));
+          if (event.type === "library_progress") return;
+        }
+        if (event.type === "reel_started") {
+          setPipelineStartedAt((prev) => prev || Date.now());
+          setReelStages((prev) => ({
+            ...prev,
+            [event.topic_id]: { step: "script", stage: "Preparing script...", skill: event.skill || "" },
+          }));
           return;
         }
+        if (event.type === "reel_progress") {
+          setReelStages((prev) => ({
+            ...prev,
+            [event.topic_id]: {
+              ...(prev[event.topic_id] || {}),
+              step: event.step || "",
+              stage: event.stage || "",
+            },
+          }));
+          return;
+        }
+        if (event.type === "reel_ready" || event.type === "reel_failed") {
+          setReelStages((prev) => {
+            const next = { ...prev };
+            delete next[event.topic_id];
+            return next;
+          });
+        }
         if (event.type === "library_ready" || event.type === "library_failed") {
-          setLibraryStage("");
+          setLibraryProgress(EMPTY_PROGRESS);
+          setPipelineStartedAt(0);
+          setReelStages({});
         }
         clearTimeout(refreshTimer.current);
-        refreshTimer.current = setTimeout(refresh, 900);
+        refreshTimer.current = setTimeout(refresh, 700);
       }),
     [refresh],
   );
@@ -93,6 +140,7 @@ export default function App() {
           <Feed
             items={feed}
             library={library}
+            progress={libraryProgress}
             loading={loading}
             muted={muted}
             view={feedView}
@@ -105,6 +153,7 @@ export default function App() {
               refresh();
             }}
             onToggleMuted={() => setMuted((value) => !value)}
+            onOpenLibrary={() => setTab("library")}
             onUpload={() => setUploadOpen(true)}
           />
         )}
@@ -113,7 +162,9 @@ export default function App() {
           <Library
             library={library}
             feed={feed}
-            stage={libraryStage}
+            progress={libraryProgress}
+            startedAt={pipelineStartedAt}
+            reelStages={reelStages}
             onRefresh={refresh}
             onOpenInsights={() => {
               setFeedView("insights");

@@ -238,9 +238,40 @@ function seek() {{
   frame.contentWindow.postMessage({{ type: "seek", time: sc.start + elapsed }}, "*");
 }}
 
+function fitStage() {{
+  const win = frame.contentWindow;
+  const doc = frame.contentDocument;
+  if (!win || !doc || !doc.body) return;
+  const vw = win.innerWidth, vh = win.innerHeight;
+  if (!vw || !vh) return;
+  for (const el of doc.body.children) {{
+    if (el.tagName === "SCRIPT" || el.tagName === "STYLE" || el.tagName === "SVG" || el.tagName === "CANVAS") continue;
+    const w = el.offsetWidth, h = el.offsetHeight;
+    if (w > vw + 4 || h > vh + 4) {{
+      const scale = Math.min(vw / w, vh / h);
+      el.dataset.savantScaled = "1";
+      el.style.position = "fixed";
+      el.style.top = "50%";
+      el.style.left = "50%";
+      el.style.transformOrigin = "center center";
+      el.style.transform = `translate(-50%, -50%) scale(${{scale}})`;
+    }} else if (el.dataset.savantScaled) {{
+      delete el.dataset.savantScaled;
+      el.style.position = "";
+      el.style.top = "";
+      el.style.left = "";
+      el.style.transformOrigin = "";
+      el.style.transform = "";
+    }}
+  }}
+}}
+
+window.addEventListener("resize", fitStage);
+
 frame.addEventListener("load", () => {{
+  fitStage();
   seek();
-  requestAnimationFrame(seek);
+  requestAnimationFrame(() => {{ fitStage(); seek(); }});
 }});
 
 document.getElementById("shell").addEventListener("click", (e) => {{

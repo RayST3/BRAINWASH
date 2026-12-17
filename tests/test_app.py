@@ -111,16 +111,25 @@ def test_library_bundle_roundtrip_and_feed(db):
 def test_reel_html_models_wiring(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "g-key")
     monkeypatch.setenv("GROQ_API_KEY", "q-key")
+    monkeypatch.delenv("REEL_HTML_PROVIDER", raising=False)
     primary, fallbacks = agents.reel_html_models()
-    assert isinstance(primary, Gemini)
-    assert primary.id == "gemini-4-hydrogen"
+    assert isinstance(primary, Gemini) and primary.id == "gemini-4-hydrogen"
     assert len(fallbacks) == 2
     assert isinstance(fallbacks[0], Gemini) and fallbacks[0].id == "gemini-3.8-flash"
     assert isinstance(fallbacks[1], Groq) and fallbacks[1].id == "qwen/qwen3.8-27b"
 
+    monkeypatch.setenv("REEL_HTML_PROVIDER", "groq")
+    groq_primary, groq_fallbacks = agents.reel_html_models()
+    assert isinstance(groq_primary, Groq) and groq_primary.id == "qwen/qwen3.8-27b"
+    assert [m.id for m in groq_fallbacks] == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+    monkeypatch.delenv("REEL_HTML_PROVIDER", raising=False)
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    agent = agents.reel_html_agent(agents.tools.available_skills()[0], "test")
+    assert isinstance(agent.model, Gemini) and agent.model.id == "gemini-4-hydrogen"
+
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     fallback_primary, empty_fallbacks = agents.reel_html_models()
     assert isinstance(fallback_primary, SavantResponses)
     assert empty_fallbacks == []

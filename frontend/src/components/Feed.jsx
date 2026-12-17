@@ -9,6 +9,7 @@ const INSIGHT_KINDS = ["all", "contradiction", "gap", "recurrence", "connection"
 export default function Feed({
   items,
   library,
+  progress = {},
   loading,
   muted,
   view = "all",
@@ -18,6 +19,7 @@ export default function Feed({
   hasMoreTopics,
   onMoreReels,
   onToggleMuted,
+  onOpenLibrary,
   onUpload,
 }) {
   const [activeId, setActiveId] = useState(null);
@@ -105,6 +107,25 @@ export default function Feed({
   }
 
   if (!items.length) {
+    const isWorking = library?.status === "processing" || library?.status === "generating";
+    if (isWorking) {
+      return (
+        <div className="empty-screen">
+          <span className="ai-orb big" />
+          <h1>Savant is reading your library</h1>
+          <p>{progress?.stage || "Mapping topics across your entire book (0 RAG)..."}</p>
+          {progress?.detail && <p className="small">{progress.detail}</p>}
+          <div className="pipeline-bar indeterminate" style={{ width: "min(280px, 80%)", marginTop: 6 }}>
+            <span />
+          </div>
+          {onOpenLibrary && (
+            <button className="primary" onClick={onOpenLibrary} style={{ marginTop: 8 }}>
+              Watch live progress
+            </button>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="empty-screen">
         <h1>Your feed is empty</h1>

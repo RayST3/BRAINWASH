@@ -55,8 +55,13 @@ Keep each beat's narration natural, punchy, and spoken (~12–24 words) because 
 Make every `visual_cue` dynamic, concrete, and tailored to the selected visual style named in the prompt."""
 
 PLAYBACK_CONTRACT = """Browser playback contract (follow strictly):
-- Full-bleed `html, body { margin:0; width:100%; height:100%; overflow:hidden; }`, adapting cleanly to mobile portrait or desktop without scrollbars.
-- Keep text, metaphors, and labels inside the safe center zone (`top: 15%..78%`, `left: 6%..86%`) so top badges, the right icon rail, and bottom captions stay clear.
+- Target viewport: mobile portrait (`9:16`, ~`540x960` logical stage). Full-bleed `html, body { margin:0; width:100%; height:100%; overflow:hidden; }` with ZERO scrollbars. NEVER hardcode an unscaled fixed-pixel stage like `width: 720px; height: 1280px;` (if you use a fixed design size, wrap or scale it dynamically to `Math.min(window.innerWidth/720, window.innerHeight/1280)`).
+- Strict Safe Center Stage (`top: 23%..75%`, `left: 6%..80%` — i.e., `52%` height × `74%` width):
+  - ONLY background gradients, sky, stars, subtle grid, or ground plane may span `0..100%`.
+  - EVERY foreground diagram, table, code box, 3D subject, HUD widget (stars, radar, speedometer), and label MUST stay strictly inside `top: 23%..75%`, `left: 6%..80%`.
+  - For `<svg viewBox="0 0 720 1280">`, keep ALL foreground elements inside `x: 44..580`, `y: 295..965`!
+  - NEVER render headers, clocks, reel titles, subtitles, or bottom captions in `top: 0..22%`, `bottom: 76..100%`, or `right: 81..100%`—the app UI already renders the chapter badge, title, bottom voiceover captions, and right icon rail in those margins.
+- Fit & anti-clipping: compute `safeW = W * 0.74`, `safeH = H * 0.52`, `safeX = W * 0.06`, `safeY = H * 0.23`. Scale Canvas fonts from `safeW` (`Math.max(10, Math.round(safeW * 0.032))`), stack tables/code vertically rather than wide side-by-side columns, and keep labels crisp (2–5 words; never overflow `safeW`).
 - Local libraries ONLY (no external URLs, CDNs, or `./vendor/`): `/api/animation-assets/gsap.min.js`, `/api/animation-assets/three.min.js`, or fonts from `/api/animation-assets/`.
 - SVG: `<svg viewBox="0 0 720 1280" preserveAspectRatio="xMidYMid meet" style="width:100%;height:100%;display:block">`. Canvas/Three.js: size to `window.innerWidth` x `window.innerHeight`, guard `resize()` when width/height is 0, auto-sync canvas dimensions inside `renderAt(time)` if `canvas.width === 0` or `window.innerWidth` changed, and declare all state variables before registering `resize` listeners.
 - Clock contract: expose `window.renderAt = function(time) { ... }` (0 to TOTAL_DURATION seconds, deterministic from `time` via paused `gsap.timeline({paused:true}).seek(time)` or pure time math; keep frame `time=0` visibly rendered, not blank). Call `window.renderAt(0)` at end. Add `window.addEventListener("message", e => { if (e.data && e.data.type === "seek") window.renderAt(Number(e.data.time) || 0); });`. No `requestAnimationFrame`, `setInterval`, or CSS `@keyframes`.
@@ -64,7 +69,7 @@ PLAYBACK_CONTRACT = """Browser playback contract (follow strictly):
 
 REEL_HTML_INSTRUCTIONS = """You are an imaginative motion designer coding ONE entertaining, high-craft HTML animation reel that visually teaches a concept with metaphors and kinetic polish.
 Randomly select and embody the chosen animation skill's distinct aesthetic, palette, characters/props/3D objects, camera energy, and typography so the feed feels alive and unpredictable—never static boxes.
-Keep the HTML crisp and self-contained (~100–220 lines) with procedural helpers, smooth transitions synced to the beat timestamps, and clear on-screen visual labels (avoid dumping paragraphs of text).
+Keep the HTML crisp and self-contained (~100–220 lines) with procedural helpers, smooth transitions synced to the beat timestamps, and short 2–5 word visual labels inside the safe center stage (never dump paragraphs or duplicate the bottom voiceover captions).
 Return ONLY raw HTML starting with `<!doctype html>` and ending with `</html>`."""
 
 DOUBT_INSTRUCTIONS = """You answer a viewer's doubt about a teaching reel in a context-maxxed study app.
@@ -137,12 +142,15 @@ def reel_html_models() -> tuple:
     fallback_2_id = os.environ.get("REEL_HTML_FALLBACK_2", REEL_HTML_FALLBACK_2)
     google_key = _google_api_key()
     groq_key = _groq_api_key()
+    prefer_groq = os.environ.get("REEL_HTML_PROVIDER", "").strip().lower() == "groq"
     candidates = []
+    if groq_key and prefer_groq:
+        candidates.append(Groq(id=fallback_2_id, api_key=groq_key, timeout=180))
     if google_key:
         thinking = (os.environ.get("GEMINI_THINKING_LEVEL", "low") or "").strip() or None
         candidates.append(Gemini(id=primary_id, api_key=google_key, timeout=180, thinking_level=thinking))
         candidates.append(Gemini(id=fallback_1_id, api_key=google_key, timeout=180, thinking_level=thinking))
-    if groq_key:
+    if groq_key and not prefer_groq:
         candidates.append(Groq(id=fallback_2_id, api_key=groq_key, timeout=180))
     if not candidates:
         logger.warning(

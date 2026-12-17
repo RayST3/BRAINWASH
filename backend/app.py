@@ -347,6 +347,8 @@ async def events(request: Request):
                     yield ": keepalive\n\n"
                     continue
                 yield f"data: {json.dumps(event, ensure_ascii=True)}\n\n"
+        except asyncio.CancelledError:
+            return
         finally:
             pipeline.unsubscribe(queue)
 

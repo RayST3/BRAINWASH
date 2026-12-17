@@ -1,7 +1,23 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { api } from "../api";
-import { collectInsights, computeCacheStats, formatContextFlex, formatCount, kindLabel, statusLabel } from "../utils";
+import { collectInsights, computeCacheStats, formatContextFlex, formatCount, formatDuration, kindLabel, statusLabel } from "../utils";
 import Icon from "./Icons";
+
+const PIPELINE_STEPS = [
+  { id: "prepare", label: "Ingest" },
+  { id: "curriculum", label: "Read Book" },
+  { id: "script", label: "Script & TTS" },
+  { id: "animate", label: "Animate & Verify" },
+];
+
+function activeStepIndex(status, phase, reelStages) {
+  if (status === "processing") {
+    return phase === "curriculum" ? 1 : 0;
+  }
+  const steps = Object.values(reelStages || {}).map((item) => item?.step);
+  if (steps.some((s) => s === "html" || s === "verify")) return 3;
+  return 2;
+}
 
 function megabytes(bytes) {
   return `${((Number(bytes) || 0) / (1024 * 1024)).toFixed(1)} MB`;
@@ -24,9 +40,23 @@ function libraryMeter(library) {
   return parts.join(" · ");
 }
 
-export default function Library({ library, feed = [], stage, onRefresh, onOpenInsights, onJumpToReel, onUpload }) {
+export default function Library({ library, feed = [], progress = {}, startedAt = 0, reelStages = {}, onRefresh, onOpenInsights, onJumpToReel, onUpload }) {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
+  const [nowMs, setNowMs] = useState(() => Date.now());
+
+  const isWorking = library?.status === "processing" || library?.status === "generating";
+
+  useEffect(() => {
+    if (!isWorking) return;
+    setNowMs(Date.now());
+    const timer = setInterval(() => setNowMs(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, [isWorking]);
+
+  const parsedServerStart = library?.started_at ? Date.parse(library.started_at) : NaN;
+  const effectiveStart = startedAt || (Number.isFinite(parsedServerStart) ? parsedServerStart : 0);
+  const elapsedSec = isWorking && effectiveStart ? Math.max(0, Math.floor((nowMs - effectiveStart) / 1000)) : 0;
 
   const act = async (id, action) => {
     setBusyId(id);
@@ -48,6 +78,16 @@ export default function Library({ library, feed = [], stage, onRefresh, onOpenIn
   const insights = collectInsights(feed);
   const contradictionCount = insights.filter((i) => i.kind === "contradiction").length;
   const gapCount = insights.filter((i) => i.kind === "gap").length;
+  const stepIdx = activeStepIndex(library?.status, progress?.phase, reelStages);
+  const queuedTopics = topics.filter((t) => t.status === "queued" || t.status === "generating");
+  const readyTopics = topics.filter((t) => t.status === "ready");
+  const batchTotal = readyTopics.length + queuedTopics.length;
+  const batchPct = batchTotal > 0 ? Math.max(8, Math.round((readyTopics.length / batchTotal) * 100)) : 0;
+  const headline =
+    progress?.stage ||
+    (library?.status === "processing"
+      ? "SubQ Savant is reading your entire library in memory..."
+      : `Generating reels (${readyTopics.length} of ${batchTotal} ready)...`);
 
   return (
     <div className="screen-scroll">
@@ -88,11 +128,65 @@ export default function Library({ library, feed = [], stage, onRefresh, onOpenIn
             </div>
           </div>
 
-          <p className="meter-label">
-            {stage && library?.status !== "ready" && library?.status !== "failed"
-              ? stage
-              : `${libraryMeter(library)} · whole-library memory · 0 RAG`}
-          </p>
+          {!isWorking && (
+            <p className="meter-label">
+              {`${libraryMeter(library)} · whole-library memory · 0 RAG`}
+            </p>
+          )}
+
+          {isWorking && (
+            <section className="ai-pipeline-card" aria-live="polite">
+              <div className="ai-pipeline-head">
+                <span className="ai-orb" />
+                <div className="ai-pipeline-copy">
+                  <strong>{headline}</strong>
+                  <span className="muted small">
+                    {progress?.detail || (library?.status === "processing" ? "0 RAG · full context pass" : `${queuedTopics.length} in progress`)}
+                  </span>
+                </div>
+                <span className="ai-timer">{formatDuration(elapsedSec)}</span>
+              </div>
+
+              <div className="pipeline-steps">
+                {PIPELINE_STEPS.map((step, idx) => {
+                  const state = idx < stepIdx ? "done" : idx === stepIdx ? "active" : "pending";
+                  return (
+                    <div key={step.id} className={`pipeline-step ${state}`}>
+                      <span className="step-dot">{state === "done" ? "✓" : idx + 1}</span>
+                      <span>{step.label}</span>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {library?.status === "generating" && batchTotal > 0 ? (
+                <div className="pipeline-bar">
+                  <span style={{ width: `${batchPct}%` }} />
+                </div>
+              ) : (
+                <div className="pipeline-bar indeterminate">
+                  <span />
+                </div>
+              )}
+
+              {queuedTopics.length > 0 && (
+                <div className="active-reels-mini">
+                  {queuedTopics.slice(0, 4).map((t) => {
+                    const live = reelStages[t.id];
+                    return (
+                      <div key={t.id} className="active-reel-row">
+                        <span className="active-reel-title">{t.title}</span>
+                        <span className="live-chip">
+                          <span className="live-chip-dot" />
+                          {live?.stage || statusLabel(t.status)}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          )}
 
           {library?.error && <p className="error">{library.error}</p>}
 
@@ -166,24 +260,31 @@ export default function Library({ library, feed = [], stage, onRefresh, onOpenIn
           </header>
 
           <div className="insight-list" style={{ marginTop: 8 }}>
-            {topics.map((topic) => (
-              <div className="insight-row" key={topic.id}>
-                <span className="kind-badge">{topic.chapter_ref || "Topic"}</span>
-                <span className="insight-title">{topic.title}</span>
-                <span className={`status status-${topic.status}`}>{statusLabel(topic.status)}</span>
-                {topic.skill && <span className="muted small">{topic.skill}</span>}
-                {(topic.status === "pending" || topic.status === "failed") && (
-                  <button
-                    className="icon-btn"
-                    onClick={() => act(topic.id, () => (topic.status === "failed" ? api.retryTopic(topic.id) : api.generateTopic(topic.id)))}
-                    disabled={busyId === topic.id}
-                    aria-label={topic.status === "failed" ? "Retry reel" : "Generate reel"}
-                  >
-                    <Icon name={topic.status === "failed" ? "refresh" : "play"} size={15} />
-                  </button>
-                )}
-              </div>
-            ))}
+            {topics.map((topic) => {
+              const live = reelStages[topic.id];
+              return (
+                <div className="insight-row" key={topic.id}>
+                  <span className="kind-badge">{topic.chapter_ref || "Topic"}</span>
+                  <span className="insight-title">{topic.title}</span>
+                  <span className={`status status-${topic.status}`}>
+                    {live?.stage && (topic.status === "generating" || topic.status === "queued")
+                      ? live.stage
+                      : statusLabel(topic.status)}
+                  </span>
+                  {topic.skill && <span className="muted small">{topic.skill}</span>}
+                  {(topic.status === "pending" || topic.status === "failed") && (
+                    <button
+                      className="icon-btn"
+                      onClick={() => act(topic.id, () => (topic.status === "failed" ? api.retryTopic(topic.id) : api.generateTopic(topic.id)))}
+                      disabled={busyId === topic.id}
+                      aria-label={topic.status === "failed" ? "Retry reel" : "Generate reel"}
+                    >
+                      <Icon name={topic.status === "failed" ? "refresh" : "play"} size={15} />
+                    </button>
+                  )}
+                </div>
+              );
+            })}
           </div>
         </article>
       )}
