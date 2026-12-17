@@ -908,6 +908,92 @@ def test_topic_and_batch_endpoints_accept_explicit_or_unknown_style(db, monkeypa
     assert scheduled_calls == [("topic", t_a, "vox"), ("batch", pipeline.initial_batch_size(), "ps2")]
 
 
+def test_push_registration_relay_and_pipeline_triggers(db, monkeypatch):
+    import httpx
+    from backend import notifications
+
+    pushed = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "data": [
+                    {"status": "ok", "id": "ticket-1"},
+                    {"status": "error", "details": {"error": "DeviceNotRegistered"}},
+                ]
+            }
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            pushed.append((url, json))
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    with TestClient(main.app) as client:
+        bad = client.post("/api/push/register", json={"token": "not-an-expo-token"})
+        assert bad.status_code == 400
+
+        r1 = client.post(
+            "/api/push/register",
+            json={"token": "ExponentPushToken[good-token]", "platform": "android", "device_name": "Pixel"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["devices"] == 1
+
+        r2 = client.post(
+            "/api/push/register",
+            json={"token": "ExponentPushToken[stale-token]", "platform": "ios", "device_name": "iPhone"},
+        )
+        assert r2.json()["devices"] == 2
+
+        test_res = client.post("/api/push/test", json={"title": "Test", "body": "Ping"})
+        assert test_res.status_code == 200
+        assert test_res.json() == {"sent": 1, "removed": 1}
+        assert len(records.list_push_tokens()) == 1
+        assert records.list_push_tokens()[0]["token"] == "ExponentPushToken[good-token]"
+
+    # Verify pipeline events schedule notifications for curriculum_ready, reel_ready, comment_reply, dm_reply
+    triggers = []
+    monkeypatch.setattr(notifications, "schedule_push", lambda title, body, data=None: triggers.append((title, body, data)))
+
+    seed_library()
+    topics = records.replace_topics([make_topic().model_dump()], initial_batch=1)
+    tid = topics[0]["id"]
+    script_payload = GroundedReelScript(
+        title="Signal Trap",
+        key_facts=["Fact 1"],
+        faux_comments=[],
+        beats=[Beat(narration="Beat 1.", visual_cue="Wave"), Beat(narration="Beat 2.", visual_cue="Grid")],
+    )
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    monkeypatch.setattr(agents, "reel_script_agent", lambda *_a, **_k: FakeAgent(script_payload))
+    monkeypatch.setattr(agents, "reel_html_agent", lambda *_a, **_k: FakeAgent(VALID_HTML))
+    asyncio.run(pipeline.generate_reel(tid))
+    assert any(d.get("type") == "reel_ready" and d.get("bundle_id") == tid for _, _, d in triggers)
+
+    triggers.clear()
+    monkeypatch.setattr(agents, "doubt_agent", lambda _cid: FakeAgent("Answer to doubt"))
+    monkeypatch.setattr(agents, "dm_agent", lambda _tid: FakeAgent("Answer in DM"))
+    dm = records.create_dm()
+    asyncio.run(pipeline.answer_doubt(tid, "Explain"))
+    asyncio.run(pipeline.answer_dm(dm["id"], "Hello"))
+    assert [d["type"] for _, _, d in triggers] == ["comment_reply", "dm_reply"]
+
+
+
 
 
 

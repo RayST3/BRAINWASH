@@ -5,6 +5,14 @@ vi.mock("@react-native-async-storage/async-storage", () => ({
 }));
 vi.mock("react-native", () => ({
   AppState: { addEventListener: () => ({ remove: () => {} }) },
+  Platform: { OS: "android" },
+}));
+vi.mock("expo-constants", () => ({ default: { executionEnvironment: "storeClient" }, ExecutionEnvironment: { StoreClient: "storeClient" } }));
+vi.mock("expo-device", () => ({ modelName: "Pixel" }));
+vi.mock("expo-notifications", () => ({
+  setNotificationHandler: vi.fn(),
+  addNotificationResponseReceivedListener: () => ({ remove: () => {} }),
+  AndroidImportance: { HIGH: 4 },
 }));
 vi.mock("expo-file-system", () => ({ File: class {}, Paths: { cache: "" } }));
 vi.mock("expo-sharing", () => ({ isAvailableAsync: async () => false, shareAsync: async () => {} }));
@@ -12,6 +20,7 @@ vi.mock("expo-sharing", () => ({ isAvailableAsync: async () => false, shareAsync
 import { inlineAnimationScripts, referencedVendorScripts, resolveAnimationAssetUrls } from "./api/client";
 import { buildApiUrl, normalizeBaseUrl } from "./api/config";
 import { parseSseBuffer } from "./api/events";
+import { buildSseNotificationPayload } from "./notifications";
 import { collectInsights, computeCacheStats, formatCount, slugifyFilename } from "./utils";
 
 describe("mobile pure helpers", () => {
@@ -63,5 +72,28 @@ describe("mobile pure helpers", () => {
       "three.min.js": "window.THREE={};",
     });
     expect(out).toBe("<script>window.gsap={};<\\/script></script><script>window.THREE={};</script>");
+  });
+
+  it("maps SSE lifecycle and reply events into notification payloads", () => {
+    expect(buildSseNotificationPayload({ type: "curriculum_ready", topic_count: 18, queued_count: 4 })).toEqual({
+      title: "Finished reading",
+      body: "18 topics mapped — generating first 4 reels",
+      data: { type: "curriculum_ready" },
+    });
+    expect(buildSseNotificationPayload({ type: "reel_ready", bundle_id: "b1", title: "Nyquist" })).toEqual({
+      title: "New reel ready",
+      body: "Nyquist",
+      data: { type: "reel_ready", bundle_id: "b1" },
+    });
+    expect(buildSseNotificationPayload({ type: "comment_reply", bundle_id: "b1", title: "Nyquist", answer: "2x max bandwidth" })).toEqual({
+      title: "Savant answered a comment",
+      body: "Nyquist: 2x max bandwidth",
+      data: { type: "comment_reply", bundle_id: "b1" },
+    });
+    expect(buildSseNotificationPayload({ type: "dm_reply", thread_id: "t9", answer: "See Ch. 4" })).toEqual({
+      title: "Savant replied in DMs",
+      body: "See Ch. 4",
+      data: { type: "dm_reply", thread_id: "t9" },
+    });
   });
 });

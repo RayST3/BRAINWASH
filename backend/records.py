@@ -24,6 +24,7 @@ LIBRARY_ID = "library-state"
 DOC = "doc"
 TOPIC = "topic"
 DM = "dm"
+PUSH_TOKEN = "push_token"
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
 _db_lock = threading.RLock()
@@ -509,3 +510,29 @@ def append_dm_message(thread_id: str, message: dict) -> None:
     thread.setdefault("messages", []).append(message)
     thread["updated_at"] = now()
     _save(thread)
+
+
+def _push_token_id(token: str) -> str:
+    return f"push-{token}"
+
+
+def save_push_token(token: str, platform: str = "android", device_name: str = "") -> dict:
+    clean = token.strip()
+    record = {
+        "id": _push_token_id(clean),
+        "app": APP,
+        "kind": PUSH_TOKEN,
+        "token": clean,
+        "platform": (platform or "android").strip()[:32],
+        "device_name": (device_name or "").strip()[:120],
+        "updated_at": now(),
+    }
+    return _save(record)
+
+
+def list_push_tokens() -> list[dict]:
+    return _all(PUSH_TOKEN)
+
+
+def delete_push_token(token: str) -> None:
+    _delete(_push_token_id(token.strip()))

@@ -172,6 +172,13 @@ export const api = {
   sendDm: (id, question) => request(`/api/dms/${id}/messages`, jsonPost({ question })),
   sendDmStream: (id, question, handlers) =>
     streamPostSse(`/api/dms/${id}/messages/stream`, { question }, handlers),
+  pushStatus: () => request("/api/push/status"),
+  registerPushToken: (token, platform, deviceName = "") =>
+    request("/api/push/register", jsonPost({ token, platform, device_name: deviceName })),
+  unregisterPushToken: (token) =>
+    request(`/api/push/register?token=${encodeURIComponent(token)}`, { method: "DELETE" }),
+  testPush: (title = "Savant Feed", body = "Notifications active") =>
+    request("/api/push/test", jsonPost({ title, body })),
   upload(pickedFiles) {
     const form = new FormData();
     for (const file of pickedFiles) {

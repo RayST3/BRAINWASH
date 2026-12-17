@@ -5,10 +5,26 @@ import Icon from "../components/Icons";
 import { COLORS, FONTS } from "../theme";
 import DmChatScreen from "./DmChatScreen";
 
-export default function DmsScreen({ kbScreenY = 0 }) {
+export default function DmsScreen({
+  kbScreenY = 0,
+  requestedThreadId = "",
+  onRequestedHandled,
+  onActiveThreadChange,
+}) {
   const [threads, setThreads] = useState([]);
   const [openId, setOpenId] = useState(null);
   const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (requestedThreadId) {
+      setOpenId(requestedThreadId);
+      onRequestedHandled?.();
+    }
+  }, [requestedThreadId, onRequestedHandled]);
+
+  useEffect(() => {
+    onActiveThreadChange?.(openId || "");
+  }, [openId, onActiveThreadChange]);
 
   const load = () =>
     api

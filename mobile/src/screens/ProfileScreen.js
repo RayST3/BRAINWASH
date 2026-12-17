@@ -11,7 +11,16 @@ import {
 import { COLORS, FONTS } from "../theme";
 import { computeCacheStats, formatContextFlex, formatCount } from "../utils";
 
-export default function ProfileScreen({ feed = [], library, skills = [], onServerChanged }) {
+export default function ProfileScreen({
+  feed = [],
+  library,
+  skills = [],
+  onServerChanged,
+  notifyEnabled = true,
+  notifyStatus = null,
+  onToggleNotify,
+  onTestNotify,
+}) {
   const stylesSeen = new Set(feed.map((item) => item.skill));
   const docs = library?.documents || [];
   const topics = library?.topics || [];
@@ -142,6 +151,35 @@ export default function ProfileScreen({ feed = [], library, skills = [], onServe
       </View>
 
       <View style={styles.panel}>
+        <View style={styles.notifyHead}>
+          <View style={{ flex: 1, gap: 2 }}>
+            <Text style={styles.panelTitle}>Notifications</Text>
+            <Text style={styles.mutedSmall}>
+              Reading done, new reels, comment answers, and DM replies
+            </Text>
+          </View>
+          <Pressable
+            style={[styles.secondaryBtn, notifyEnabled && styles.notifyOnBtn]}
+            onPress={onToggleNotify}
+          >
+            <Text style={[styles.secondaryBtnText, notifyEnabled && styles.notifyOnText]}>
+              {notifyEnabled ? "On" : "Off"}
+            </Text>
+          </Pressable>
+        </View>
+        <View style={styles.serverActions}>
+          <Pressable style={styles.secondaryBtn} onPress={onTestNotify}>
+            <Text style={styles.secondaryBtnText}>Send test notification</Text>
+          </Pressable>
+        </View>
+        {Boolean(notifyStatus) && (
+          <Text style={styles.mutedSmall}>
+            Mode: {notifyStatus.mode === "remote" ? "Remote + local push" : notifyStatus.mode === "local" ? "Live local push (Expo Go)" : "Permission denied"}
+          </Text>
+        )}
+      </View>
+
+      <View style={styles.panel}>
         <Text style={styles.panelTitle}>Animation styles</Text>
         <View style={styles.chips}>
           {skills.map((skill) => {
@@ -218,6 +256,9 @@ const styles = StyleSheet.create({
     gap: 12,
   },
   panelTitle: { color: COLORS.secondary, fontFamily: FONTS.medium, fontSize: 13 },
+  notifyHead: { flexDirection: "row", alignItems: "center", justifyContent: "space-between", gap: 12 },
+  notifyOnBtn: { backgroundColor: COLORS.accent, borderColor: COLORS.accent },
+  notifyOnText: { color: COLORS.accentText },
   meterTrack: { height: 7, borderRadius: 999, backgroundColor: "rgba(255,255,255,0.1)", overflow: "hidden" },
   meterFill: { height: "100%", borderRadius: 999, backgroundColor: COLORS.accent },
   input: {

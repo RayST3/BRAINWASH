@@ -3,13 +3,21 @@ import { useFonts } from "expo-font";
 import * as NavigationBar from "expo-navigation-bar";
 import { StatusBar } from "expo-status-bar";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
+import { AppState, Keyboard, Platform, Pressable, StyleSheet, Text, View } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { api, clearBundleCache } from "./src/api/client";
 import { loadSavedApiBaseUrl } from "./src/api/config";
 import { subscribeEvents } from "./src/api/events";
 import Icon from "./src/components/Icons";
 import UploadSheet from "./src/components/UploadSheet";
+import {
+  buildSseNotificationPayload,
+  getNotificationsEnabled,
+  registerForNotifications,
+  sendLocalNotification,
+  setNotificationsEnabled,
+  subscribeNotificationTaps,
+} from "./src/notifications";
 import DmsScreen from "./src/screens/DmsScreen";
 import FeedScreen from "./src/screens/FeedScreen";
 import LibraryScreen from "./src/screens/LibraryScreen";
@@ -33,6 +41,8 @@ const EVENT_TYPES = new Set([
   "reel_failed",
   "library_ready",
   "library_failed",
+  "comment_reply",
+  "dm_reply",
 ]);
 
 const EMPTY_PROGRESS = { phase: "", stage: "", detail: "" };
@@ -59,9 +69,28 @@ export default function App() {
   const [loading, setLoading] = useState(true);
   const [uploadOpen, setUploadOpen] = useState(false);
   const [focusBundleId, setFocusBundleId] = useState("");
+  const [requestedDmId, setRequestedDmId] = useState("");
+  const [activeDmId, setActiveDmId] = useState("");
+  const [notifyEnabled, setNotifyEnabled] = useState(true);
+  const [notifyStatus, setNotifyStatus] = useState(null);
   const [error, setError] = useState("");
   const [kbScreenY, setKbScreenY] = useState(0);
   const refreshTimer = useRef(0);
+  const tabRef = useRef(tab);
+  const activeDmRef = useRef("");
+  const notifyEnabledRef = useRef(true);
+
+  useEffect(() => {
+    tabRef.current = tab;
+  }, [tab]);
+
+  useEffect(() => {
+    activeDmRef.current = activeDmId;
+  }, [activeDmId]);
+
+  useEffect(() => {
+    notifyEnabledRef.current = notifyEnabled;
+  }, [notifyEnabled]);
 
   useEffect(() => {
     const showEvt = Platform.OS === "ios" ? "keyboardWillShow" : "keyboardDidShow";
@@ -84,7 +113,29 @@ export default function App() {
       }
     }
     loadSavedApiBaseUrl().finally(() => setConfigReady(true));
+    getNotificationsEnabled().then(setNotifyEnabled);
   }, []);
+
+  useEffect(() => {
+    if (!configReady || !notifyEnabled) return undefined;
+    registerForNotifications().then(setNotifyStatus).catch(() => {});
+  }, [configReady, notifyEnabled, serverEpoch]);
+
+  useEffect(
+    () =>
+      subscribeNotificationTaps((data) => {
+        if (data?.type === "reel_ready" || data?.type === "comment_reply") {
+          if (data.bundle_id) setFocusBundleId(data.bundle_id);
+          setTab("feed");
+        } else if (data?.type === "dm_reply") {
+          if (data.thread_id) setRequestedDmId(data.thread_id);
+          setTab("dms");
+        } else if (data?.type === "curriculum_ready" || data?.type === "library_ready") {
+          setTab("library");
+        }
+      }),
+    [],
+  );
 
   const refresh = useCallback(async () => {
     try {
@@ -117,6 +168,18 @@ export default function App() {
     if (!configReady) return undefined;
     return subscribeEvents((event) => {
       if (!EVENT_TYPES.has(event.type)) return;
+      if (notifyEnabledRef.current) {
+        const isViewingSameDm =
+          event.type === "dm_reply" &&
+          AppState.currentState === "active" &&
+          tabRef.current === "dms" &&
+          activeDmRef.current === event.thread_id;
+        if (!isViewingSameDm) {
+          const alert = buildSseNotificationPayload(event);
+          if (alert) sendLocalNotification(alert.title, alert.body, alert.data);
+        }
+      }
+      if (event.type === "comment_reply" || event.type === "dm_reply") return;
       if (event.type === "library_uploading" || event.type === "library_progress") {
         setPipelineStartedAt((prev) => prev || Date.now());
         setLibraryProgress((prev) => ({
@@ -218,7 +281,12 @@ export default function App() {
             style={[styles.tabPane, tab !== "dms" && styles.hiddenPane]}
             pointerEvents={tab === "dms" ? "auto" : "none"}
           >
-            <DmsScreen kbScreenY={kbScreenY} />
+            <DmsScreen
+              kbScreenY={kbScreenY}
+              requestedThreadId={requestedDmId}
+              onRequestedHandled={() => setRequestedDmId("")}
+              onActiveThreadChange={setActiveDmId}
+            />
           </View>
           {tab === "library" && (
             <LibraryScreen
@@ -242,6 +310,19 @@ export default function App() {
               library={library}
               skills={skills}
               onServerChanged={() => setServerEpoch((v) => v + 1)}
+              notifyEnabled={notifyEnabled}
+              notifyStatus={notifyStatus}
+              onToggleNotify={async () => {
+                const next = !notifyEnabled;
+                setNotifyEnabled(next);
+                await setNotificationsEnabled(next);
+              }}
+              onTestNotify={async () => {
+                if (notifyStatus?.mode === "remote") {
+                  await api.testPush("Savant Feed", "Remote push notifications are connected").catch(() => {});
+                }
+                await sendLocalNotification("Savant Feed", "Notifications active for reading, reels, comments, and DMs");
+              }}
             />
           )}
 

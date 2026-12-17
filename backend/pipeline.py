@@ -11,7 +11,7 @@ import uuid
 from agno.exceptions import ModelProviderError
 from agno.run.base import RunStatus
 
-from . import agents, bundles, corpus, narration, records, tools, verifier
+from . import agents, bundles, corpus, narration, notifications, records, tools, verifier
 from .schemas import CurriculumOutline, CurriculumPlan, GroundedReelScript, ReelScript
 
 logger = logging.getLogger(__name__)
@@ -417,8 +417,15 @@ async def sync_library() -> None:
     })
     publish({
         "type": "curriculum_ready",
+        "topic_count": len(saved),
+        "queued_count": len(queued),
         "topics": [{"id": t["id"], "title": t["title"], "chapter_ref": t["chapter_ref"]} for t in saved],
     })
+    notifications.schedule_push(
+        "Finished reading",
+        f"{len(saved)} topics mapped — generating first {len(queued)} reels",
+        {"type": "curriculum_ready"},
+    )
     await asyncio.gather(*(generate_reel(topic["id"]) for topic in queued))
 
 
@@ -597,9 +604,15 @@ async def generate_reel(topic_id: str, skill: str | None = None) -> None:
             "type": "reel_ready",
             "topic_id": topic_id,
             "bundle_id": topic_id,
+            "title": script.title.strip() or topic["title"],
             "skill": skill,
             "voice": voice,
         })
+        notifications.schedule_push(
+            "New reel ready",
+            f"{script.title.strip() or topic['title']}",
+            {"type": "reel_ready", "bundle_id": topic_id},
+        )
         topics_now = records.list_topics()
         if any(t["status"] in {"queued", "generating"} for t in topics_now):
             ready_count = sum(1 for t in topics_now if t["status"] == "ready")
@@ -632,9 +645,20 @@ def _refresh_library() -> None:
     if any(topic["status"] == "ready" for topic in topics):
         records.set_library_status("ready", None)
         publish({"type": "library_ready"})
+        ready_total = sum(1 for topic in topics if topic["status"] == "ready")
+        notifications.schedule_push(
+            "Reels ready to watch",
+            f"{ready_total} reels ready in {state.get('title') or 'your library'}",
+            {"type": "library_ready"},
+        )
     else:
         records.set_library_status("failed", "All queued reels failed")
         publish({"type": "library_failed", "error": "All queued reels failed"})
+        notifications.schedule_push(
+            "Reel generation failed",
+            "All queued reels failed",
+            {"type": "library_failed"},
+        )
 
 
 # --- Doubts and DMs --------------------------------------------------------
@@ -654,7 +678,20 @@ async def answer_doubt(bundle_id: str, question: str, on_delta=None) -> tuple[st
     run = await agents.with_backoff(
         lambda: _run_agent(agent, prompt, files=files, images=images, label=f"doubt {bundle_id[:8]}", on_delta=on_delta)
     )
-    return str(run.content or "").strip(), _usage(run)
+    answer = str(run.content or "").strip()
+    usage = _usage(run)
+    publish({
+        "type": "comment_reply",
+        "bundle_id": bundle_id,
+        "title": bundle.get("title") or "Reel",
+        "answer": answer[:140],
+    })
+    notifications.schedule_push(
+        "Comment answered",
+        f"{bundle.get('title') or 'Reel'}: {answer[:100]}",
+        {"type": "comment_reply", "bundle_id": bundle_id},
+    )
+    return answer, usage
 
 
 async def answer_dm(thread_id: str, question: str, on_delta=None) -> dict:
@@ -678,6 +715,16 @@ async def answer_dm(thread_id: str, question: str, on_delta=None) -> dict:
     answer = str(run.content or "").strip()
     usage = _usage(run)
     records.append_dm_message(thread_id, {"role": "assistant", "text": answer, "usage": usage, "created_at": records.now()})
+    publish({
+        "type": "dm_reply",
+        "thread_id": thread_id,
+        "answer": answer[:140],
+    })
+    notifications.schedule_push(
+        "Savant replied in DMs",
+        answer[:140] if answer else "New reply in DMs",
+        {"type": "dm_reply", "thread_id": thread_id},
+    )
     return {"question": question, "answer": answer, "usage": usage, "created_at": records.now()}
 
 

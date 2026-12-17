@@ -12,7 +12,7 @@ from fastapi.responses import FileResponse, JSONResponse, Response, StreamingRes
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
-from . import agents, bundles, corpus, export, narration, pipeline, records, tools
+from . import agents, bundles, corpus, export, narration, notifications, pipeline, records, tools
 
 logger = logging.getLogger(__name__)
 ROOT = Path(__file__).resolve().parent.parent
@@ -430,6 +430,56 @@ async def events(request: Request):
         stream(), media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+# --- Push notifications ----------------------------------------------------
+
+class PushTokenRequest(BaseModel):
+    token: str = Field(min_length=8, max_length=512)
+    platform: str = Field(default="android", max_length=32)
+    device_name: str = Field(default="", max_length=120)
+
+
+@app.get("/api/push/status")
+def push_status():
+    tokens = records.list_push_tokens()
+    return {
+        "devices": len(tokens),
+        "platforms": sorted({item.get("platform", "unknown") for item in tokens}),
+    }
+
+
+@app.post("/api/push/register")
+def register_push_token(payload: PushTokenRequest):
+    token = payload.token.strip()
+    if not token.startswith(("ExponentPushToken[", "ExpoPushToken[")):
+        raise HTTPException(400, "Invalid Expo push token format")
+    saved = records.save_push_token(token, payload.platform, payload.device_name)
+    return {"registered": True, "devices": len(records.list_push_tokens()), "updated_at": saved["updated_at"]}
+
+
+@app.delete("/api/push/register")
+def unregister_push_token(token: str):
+    if not token.strip():
+        raise HTTPException(400, "Token required")
+    records.delete_push_token(token)
+    return {"registered": False, "devices": len(records.list_push_tokens())}
+
+
+class PushTestRequest(BaseModel):
+    title: str = Field(default="Savant Feed", min_length=1, max_length=120)
+    body: str = Field(default="Push notifications are connected", min_length=1, max_length=400)
+
+
+@app.post("/api/push/test")
+async def test_push_notification(payload: PushTestRequest | None = None):
+    title = payload.title if payload else "Savant Feed"
+    body = payload.body if payload else "Push notifications are connected"
+    try:
+        result = await notifications.send_push_notifications(title, body, {"type": "test"})
+    except Exception as exc:
+        raise HTTPException(502, f"Push delivery failed: {exc}") from exc
+    return result
 
 
 @app.get("/", include_in_schema=False)

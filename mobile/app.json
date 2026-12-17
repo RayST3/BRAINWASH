@@ -17,6 +17,7 @@
       "backgroundColor": "#000000"
     },
     "android": {
+      "package": "com.savant.feed",
       "backgroundColor": "#000000",
       "adaptiveIcon": {
         "backgroundColor": "#000000",
@@ -40,7 +41,13 @@
     "plugins": [
       "expo-audio",
       "expo-document-picker",
-      "expo-font"
+      "expo-font",
+      [
+        "expo-notifications",
+        {
+          "color": "#09090B"
+        }
+      ]
     ]
   }
 }
