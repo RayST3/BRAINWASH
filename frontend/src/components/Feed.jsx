@@ -3,14 +3,29 @@ import { prefetchBundle } from "../api";
 import Icon from "./Icons";
 import ReelCard from "./ReelCard";
 
-export default function Feed({ items, loading, muted, hasMoreTopics, onMoreReels, onToggleMuted, onUpload }) {
+export default function Feed({
+  items,
+  library,
+  progress = {},
+  loading,
+  muted,
+  focusBundleId,
+  onFocused,
+  hasMoreTopics,
+  onMoreReels,
+  onToggleMuted,
+  onOpenLibrary,
+  onUpload,
+}) {
   const [activeId, setActiveId] = useState(null);
   const [loadingMore, setLoadingMore] = useState(false);
   const containerRef = useRef(null);
 
   useEffect(() => {
     if (!items.length) return;
-    setActiveId((current) => (current && items.some((item) => item.bundle_id === current) ? current : items[0].bundle_id));
+    setActiveId((current) =>
+      current && items.some((item) => item.bundle_id === current) ? current : items[0].bundle_id,
+    );
   }, [items]);
 
   useEffect(() => {
@@ -24,9 +39,28 @@ export default function Feed({ items, loading, muted, hasMoreTopics, onMoreReels
       },
       { root, threshold: 0.6 },
     );
-    root.querySelectorAll(".reel").forEach((element) => observer.observe(element));
-    return () => observer.disconnect();
+    const observeAll = () => {
+      root.querySelectorAll(".reel[data-id]").forEach((element) => observer.observe(element));
+    };
+    observeAll();
+    const mutation = new MutationObserver(observeAll);
+    mutation.observe(root, { childList: true });
+    return () => {
+      mutation.disconnect();
+      observer.disconnect();
+    };
   }, [items]);
+
+  useEffect(() => {
+    if (!focusBundleId) return;
+    const root = containerRef.current;
+    const target = root?.querySelector(`.reel[data-id="${focusBundleId}"]`);
+    if (target) {
+      target.scrollIntoView({ behavior: "instant" });
+      setActiveId(focusBundleId);
+      onFocused?.();
+    }
+  }, [focusBundleId, onFocused, items]);
 
   useEffect(() => {
     const index = items.findIndex((item) => item.bundle_id === activeId);
@@ -42,6 +76,25 @@ export default function Feed({ items, loading, muted, hasMoreTopics, onMoreReels
   }
 
   if (!items.length) {
+    const isWorking = library?.status === "processing" || library?.status === "generating";
+    if (isWorking) {
+      return (
+        <div className="empty-screen">
+          <span className="ai-orb big" />
+          <h1>Savant is reading your library</h1>
+          <p>{progress?.stage || "Mapping topics across your entire book (0 RAG)..."}</p>
+          {progress?.detail && <p className="small">{progress.detail}</p>}
+          <div className="pipeline-bar indeterminate" style={{ width: "min(280px, 80%)", marginTop: 6 }}>
+            <span />
+          </div>
+          {onOpenLibrary && (
+            <button className="primary" onClick={onOpenLibrary} style={{ marginTop: 8 }}>
+              Watch live progress
+            </button>
+          )}
+        </div>
+      );
+    }
     return (
       <div className="empty-screen">
         <h1>Your feed is empty</h1>

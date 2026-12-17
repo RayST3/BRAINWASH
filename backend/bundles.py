@@ -24,6 +24,8 @@ def save_bundle(
     scenes: list[dict],
     usage: dict | None = None,
     html: str | None = None,
+    verified: bool = False,
+    script_usage: dict | None = None,
 ) -> dict:
     record = {
         "id": topic["id"],
@@ -41,8 +43,10 @@ def save_bundle(
         "faux_comments": topic.get("faux_comments") or [],
         "skill": topic["skill"],
         "html": html,
+        "verified": verified,
         "scenes": scenes,
         "usage": usage,
+        "script_usage": script_usage,
         "liked": False,
         "comments": [],
         "created_at": now(),
@@ -69,6 +73,14 @@ def delete_bundle(topic_id: str) -> None:
 
 def _write_bundle(bundle: dict) -> None:
     bundle_path(bundle["id"]).write_text(json.dumps(bundle), encoding="utf-8")
+
+
+def mark_verified(topic_id: str) -> None:
+    bundle = get_bundle(topic_id)
+    if bundle is None or bundle.get("verified"):
+        return
+    bundle["verified"] = True
+    _write_bundle(bundle)
 
 
 def toggle_like(topic_id: str) -> bool:
@@ -130,6 +142,7 @@ def feed_items() -> list[dict]:
             "title": bundle["title"],
             "topic_title": bundle.get("topic_title"),
             "concept_summary": bundle.get("concept_summary"),
+            "faux_comments": bundle.get("faux_comments") or [],
             "faux_comment_count": faux_count,
             "comment_count": faux_count + user_count,
             "skill": bundle["skill"],
@@ -140,5 +153,5 @@ def feed_items() -> list[dict]:
             "score": round(score, 3),
             "created_at": bundle["created_at"],
         })
-    items.sort(key=lambda item: item["score"], reverse=True)
+    items.sort(key=lambda item: (item["created_at"], item["bundle_id"]))
     return items

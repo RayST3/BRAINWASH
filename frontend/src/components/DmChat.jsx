@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
 import { usageLabel } from "../utils";
 import Icon from "./Icons";
+import MarkdownText from "./MarkdownText";
 
 export default function DmChat({ threadId, onBack }) {
   const [thread, setThread] = useState(null);
@@ -60,7 +61,7 @@ export default function DmChat({ threadId, onBack }) {
         {(thread?.messages || []).map((message, index) => (
           <div key={index} className={`bubble-row ${message.role}`}>
             <div className="bubble">
-              <p>{message.text}</p>
+              {message.role === "assistant" ? <MarkdownText text={message.text} /> : <p>{message.text}</p>}
               {message.usage && <span className="usage-pill">{usageLabel(message.usage)}</span>}
             </div>
           </div>

@@ -12,6 +12,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
   const [commentsOpen, setCommentsOpen] = useState(false);
   const [commentCount, setCommentCount] = useState(item.comment_count || 0);
   const [receiptsOpen, setReceiptsOpen] = useState(false);
+  const [exportState, setExportState] = useState("idle");
 
   useEffect(() => {
     let cancelled = false;
@@ -39,9 +40,35 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
     }
   };
 
+  const exportReel = async () => {
+    if (exportState === "busy") return;
+    setExportState("busy");
+    try {
+      const response = await fetch(api.exportUrl(item.bundle_id));
+      if (!response.ok) throw new Error("Export failed");
+      const blob = await response.blob();
+      const disp = response.headers.get("Content-Disposition") || "";
+      const match = disp.match(/filename="([^"]+)"/);
+      const fallbackSlug = (bundle?.title || "savant-reel").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "savant-reel";
+      const filename = match ? match[1] : `${fallbackSlug}.html`;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+      setExportState("done");
+      setTimeout(() => setExportState("idle"), 2000);
+    } catch {
+      setExportState("idle");
+    }
+  };
+
   if (error) {
     return (
-      <section className="reel reel-error">
+      <section className="reel reel-error" data-id={item.bundle_id}>
         <p>{error}</p>
       </section>
     );
@@ -49,7 +76,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
 
   if (!bundle) {
     return (
-      <section className="reel reel-loading">
+      <section className="reel reel-loading" data-id={item.bundle_id}>
         <div className="spinner" />
       </section>
     );
@@ -81,7 +108,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
 
       <aside className="rail">
         <button className={`rail-btn ${liked ? "liked" : ""}`} onClick={toggleLike} aria-label="Like">
-          <Icon name="heart" filled={liked} />
+          <Icon name="check" filled={liked} />
           <span>{liked ? 1 : 0}</span>
         </button>
         <button className="rail-btn" onClick={() => setCommentsOpen(true)} aria-label="Comments">
@@ -95,6 +122,15 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
         <button className="rail-btn" onClick={() => setReceiptsOpen((value) => !value)} aria-label="Notes & Receipts">
           <Icon name="doc" />
           <span>{fauxComments.length}</span>
+        </button>
+        <button
+          className={`rail-btn ${exportState === "done" ? "exported" : ""}`}
+          onClick={exportReel}
+          aria-label="Export standalone reel"
+          title="Download standalone self-contained HTML reel"
+        >
+          <Icon name="share" />
+          <span>{exportState === "done" ? "Saved" : exportState === "busy" ? "..." : "Share"}</span>
         </button>
       </aside>
 

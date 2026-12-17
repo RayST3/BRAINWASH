@@ -64,21 +64,21 @@ def _strip_frontmatter(markdown: str) -> str:
 
 
 SKILL_DIRECTIONS: dict[str, str] = {
-    "anthropic": "Medium: Canvas 2D or Three.js. Editorial dark horizon (#000 sky to warm amber/terracotta ground), tiny lone traveler silhouette, Newsreader serif title, film grain, calm slow push-in.",
+    "anthropic": "Medium: Canvas 2D or Three.js. Editorial dark horizon (#000 sky to warm amber/terracotta ground), tiny lone traveler silhouette, Newsreader serif center label, film grain, calm slow push-in.",
     "breakdown": "Medium: Three.js or layered 2.5D SVG. Dark studio (#0b0c0e radial vignette), crisp exploded layers lifting apart in 3D/isometric stack, thin leader lines + JetBrains Mono numbered labels (01..06) with warm coral accent #F08A5D.",
-    "dan-koe": "Medium: Canvas 2D. Pure black (#000) background, crisp hairline white strokes (#f2f2f2) and glowing white dots that branch or split cleanly, gentle sway + pulse ring, minimal lowercase Poppins text.",
+    "dan-koe": "Medium: Canvas 2D. Pure black (#000) background, crisp hairline white strokes (#f2f2f2) and glowing white dots that branch or split cleanly, gentle sway + pulse ring, minimal lowercase Poppins center labels.",
     "graph": "Medium: GSAP + SVG. High-contrast minimalist editorial (pure white #fff or black #000), bold Inter Tight tabular counter ticking up live along a smooth animated curve with glowing tip halo and clean axis labels.",
     "kurzgesagt": "Medium: GSAP + SVG. Deep cosmic navy-purple gradient (#140c3f to #0c0830), twinkling 4-point stars, flat vector geometric orbs/diagrams with soft glow halos, bold rounded colored pill tags (#ff3d6e, #ffc93b, #4f8cff) in Poppins.",
-    "low-poly": "Medium: Three.js (flatShading: true) or pixelated Canvas 2D. Retro PS1/N64 chunky aesthetic, warm golden/twilight palette, low-poly geometric props, small yellow Pixelify Sans / bold subtitle with thin black outline.",
-    "map-route": "Medium: Three.js or isometric Canvas 2D. Clean bright white architectural city blocks, soft sage parks, sky-blue river, vivid #2f7cf6 animated route line with moving dot, dropping red pin, and floating ETA/location cards.",
-    "minecraft": "Medium: Three.js (BoxGeometry + procedural 16x16 nearest-neighbor CanvasTextures). Bright sky (#86b3f5), terraced grass/oak/stone blocks dropping in with bounce and dust puffs, glowing warm windows, bold Pixelify Sans headline with drop shadow.",
-    "minimalistic-graphics": "Medium: GSAP + SVG. Stark black (#000) and white (#f4f4f4), rising hairline geometric steps/bars, hopping solid white dot, dotted orbit reveal and burst sparks, calm lowercase Poppins caption.",
-    "ps2": "Medium: Three.js or retro-shaded Canvas 2D. Early-2000s midnight street mood (#0d0c1d), wet asphalt reflections, scanlines, wanted-star HUD in gold (#ffd034), radar minimap circle, bold gold 'MISSION PASSED'-style payoff title.",
-    "roblox": "Medium: Three.js. Bright colorful classroom/studio lighting, rounded blocky plastic characters and props, floating comic impact words ('oof', 'wait'), bold white Poppins text with thick dark outline.",
-    "sims": "Medium: Three.js or isometric Canvas 2D. Cutaway bright room from above, teal/mustard striped walls, floating spinning green-to-red plumbob diamond, glossy blue need bars crashing, blue pop-up notification box.",
-    "stick-figure": "Medium: Canvas 2D. Bright saturated cartoon world, thick ink outlines (#221c22), expressive stick people with big white round heads, fast whip-pan transitions, motion bursts, and punchy lowercase Poppins Bold captions.",
-    "vox": "Medium: Canvas 2D or GSAP + SVG. Tactile paper-collage desk aesthetic (#e8dfd1 paper texture), halftone black-and-white cutouts with white scissor borders and drop shadows, red yarn connection lines, yellow highlighter swipe (#ffd800), and serif headline.",
-    "zach-d-films": "Medium: Three.js. Bright blue studio sky (#5b9fea), expressive stylized 3D figures/props, dramatic slow-motion impact beat with red force-ripple overlay and sparks, bold white Montserrat 1-3 word emphasis.",
+    "low-poly": "Medium: Three.js (flatShading: true) or pixelated Canvas 2D. Retro PS1/N64 chunky aesthetic, warm golden/twilight palette, low-poly geometric props, crisp Pixelify Sans 2-4 word center label with thin black outline.",
+    "map-route": "Medium: Three.js or isometric Canvas 2D. Clean bright white architectural city blocks, soft sage parks, sky-blue river, vivid #2f7cf6 animated route line with moving dot, dropping red pin, and compact floating ETA/location cards.",
+    "minecraft": "Medium: Three.js (BoxGeometry + procedural 16x16 nearest-neighbor CanvasTextures). Bright sky (#86b3f5), terraced grass/oak/stone blocks dropping in with bounce and dust puffs, glowing warm windows, Pixelify Sans center badge with drop shadow.",
+    "minimalistic-graphics": "Medium: GSAP + SVG. Stark black (#000) and white (#f4f4f4), rising hairline geometric steps/bars, hopping solid white dot, dotted orbit reveal and burst sparks, calm lowercase Poppins center label.",
+    "ps2": "Medium: Three.js or retro-shaded Canvas 2D. Early-2000s midnight street mood (#0d0c1d), wet asphalt reflections, scanlines, wanted-star & mini-radar tucked inside the safe center stage (23%..75% top, 6%..80% left), bold gold 'MISSION PASSED' center payoff.",
+    "roblox": "Medium: Three.js. Bright colorful classroom/studio lighting, rounded blocky plastic characters and props, floating comic impact words ('oof', 'wait'), bold white Poppins callout with thick dark outline inside safe center stage.",
+    "sims": "Medium: Three.js or isometric Canvas 2D. Cutaway bright room from above, teal/mustard striped walls, floating spinning green-to-red plumbob diamond, glossy blue need bars crashing, compact blue pop-up card inside safe center stage.",
+    "stick-figure": "Medium: Canvas 2D. Bright saturated cartoon world, thick ink outlines (#221c22), expressive stick people with big white round heads, fast whip-pan transitions, motion bursts, and punchy 2-4 word Poppins Bold callouts in center stage.",
+    "vox": "Medium: Canvas 2D or GSAP + SVG. Tactile paper-collage desk aesthetic (#e8dfd1 paper texture), halftone black-and-white cutouts with white scissor borders and drop shadows, red yarn connection lines, yellow highlighter swipe (#ffd800), and compact serif cutout label.",
+    "zach-d-films": "Medium: Three.js. Bright blue studio sky (#5b9fea), expressive stylized 3D figures/props, dramatic slow-motion impact beat with red force-ripple overlay and sparks, bold white 1-3 word emphasis inside safe center stage.",
 }
 
 

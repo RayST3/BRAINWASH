@@ -8,9 +8,19 @@ from agno.media import File
 from agno.models.google import Gemini
 from agno.models.groq import Groq
 
-from backend import agents, bundles, corpus, main, narration, pipeline, records, tools
+from backend import agents, bundles, corpus, main, narration, pipeline, records, tools, verifier
 from backend.agents import SavantResponses
-from backend.schemas import Beat, CurriculumPlan, FauxComment, ReelScript, SourceRef, Topic
+from backend.schemas import (
+    Beat,
+    CurriculumOutline,
+    CurriculumPlan,
+    FauxComment,
+    GroundedReelScript,
+    ReelScript,
+    SourceRef,
+    Topic,
+    TopicOutline,
+)
 
 
 VALID_HTML = (
@@ -29,6 +39,7 @@ VALID_HTML = (
 @pytest.fixture
 def db(monkeypatch, tmp_path):
     monkeypatch.setenv("SAVANT_DB_PATH", str(tmp_path / "test.sqlite3"))
+    monkeypatch.setenv("SAVANT_SKIP_VISUAL_VERIFY", "1")
     monkeypatch.setattr(narration, "synthesize", lambda text, voice=None: b"RIFFfake")
     monkeypatch.setattr(narration, "wav_duration", lambda wav: 4.5)
     records.list_documents()
@@ -100,16 +111,25 @@ def test_library_bundle_roundtrip_and_feed(db):
 def test_reel_html_models_wiring(monkeypatch):
     monkeypatch.setenv("GOOGLE_API_KEY", "g-key")
     monkeypatch.setenv("GROQ_API_KEY", "q-key")
+    monkeypatch.delenv("REEL_HTML_PROVIDER", raising=False)
     primary, fallbacks = agents.reel_html_models()
-    assert isinstance(primary, Gemini)
-    assert primary.id == "gemini-4-hydrogen"
+    assert isinstance(primary, Gemini) and primary.id == "gemini-4-hydrogen"
     assert len(fallbacks) == 2
     assert isinstance(fallbacks[0], Gemini) and fallbacks[0].id == "gemini-3.8-flash"
     assert isinstance(fallbacks[1], Groq) and fallbacks[1].id == "qwen/qwen3.8-27b"
 
+    monkeypatch.setenv("REEL_HTML_PROVIDER", "groq")
+    groq_primary, groq_fallbacks = agents.reel_html_models()
+    assert isinstance(groq_primary, Groq) and groq_primary.id == "qwen/qwen3.8-27b"
+    assert [m.id for m in groq_fallbacks] == ["gemini-4-hydrogen", "gemini-3.8-flash"]
+    monkeypatch.delenv("REEL_HTML_PROVIDER", raising=False)
+
+    monkeypatch.delenv("GROQ_API_KEY", raising=False)
+    agent = agents.reel_html_agent(agents.tools.available_skills()[0], "test")
+    assert isinstance(agent.model, Gemini) and agent.model.id == "gemini-4-hydrogen"
+
     monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
     monkeypatch.delenv("GEMINI_API_KEY", raising=False)
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     fallback_primary, empty_fallbacks = agents.reel_html_models()
     assert isinstance(fallback_primary, SavantResponses)
     assert empty_fallbacks == []
@@ -250,6 +270,16 @@ def test_api_library_feed_audio_comments_dms_and_upload(db, monkeypatch):
         feed = client.get("/api/feed").json()
         assert feed[0]["bundle_id"] == bundle["id"]
         assert feed[0]["faux_comment_count"] == 1
+        assert len(feed[0]["faux_comments"]) == 1
+        assert lib["cache_stats"]["context_limit"] == 4_000_000
+        exported = client.get(f"/api/bundles/{bundle['id']}/export")
+        assert exported.status_code == 200
+        assert "text/html" in exported.headers["content-type"]
+        assert 'attachment; filename="reel.html"' == exported.headers["content-disposition"]
+        assert "/api/animation-assets/gsap.min.js" not in exported.text
+        assert "data:audio/wav;base64," in exported.text
+        assert "Nyquist requires 2x max frequency sampling." in exported.text
+        assert client.get("/api/bundles/does-not-exist/export").status_code == 404
         audio = client.get(f"/api/bundles/{bundle['id']}/scenes/0/audio")
         assert audio.status_code == 200
         assert audio.content == b"RIFFfake"
@@ -421,5 +451,293 @@ def test_large_text_sources_upload_via_files_api(db, monkeypatch):
 def test_html_validator_rejects_external_urls_and_unknown_assets():
     with pytest.raises(ValueError, match="External URL"):
         pipeline._validate_html(VALID_HTML.replace("</head>", "<script src='https://cdn.example.com/a.js'></script></head>"))
+    with pytest.raises(ValueError, match="External URL"):
+        pipeline._validate_html(VALID_HTML.replace("</style>", "@import 'https://fonts.example.com/css';</style>"))
     with pytest.raises(ValueError, match="Unknown animation asset"):
         pipeline._validate_html(VALID_HTML.replace("gsap.min.js", "NonExistent-Font.woff2"))
+
+
+def test_outline_and_grounded_reel_script_caches_library(db, monkeypatch):
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    monkeypatch.setenv("INITIAL_REEL_BATCH", "1")
+    seed_library()
+
+    curr_agent = agents.curriculum_agent("test")
+    assert curr_agent.output_schema is CurriculumOutline
+    assert curr_agent.model.extra_body == {"prompt_cache_key": "library"}
+
+    script_a = agents.reel_script_agent("graph", "t1")
+    script_b = agents.reel_script_agent("vox", "t2")
+    assert script_a.output_schema is GroundedReelScript
+    assert script_a.model.extra_body == {"prompt_cache_key": "library"}
+    assert script_a.instructions == script_b.instructions
+
+    monkeypatch.setattr(
+        pipeline.agents, "curriculum_agent",
+        lambda run_key: FakeAgent(CurriculumOutline(library_title="Signals", topics=[
+            TopicOutline(chapter_ref="Ch. 4", title="Nyquist Limit", concept_summary="Why 2x frequency prevents aliasing."),
+            TopicOutline(chapter_ref="Ch. 5", title="Quantization Noise", concept_summary="Why step size sets SNR."),
+        ])),
+    )
+
+    seen_prompts = []
+
+    class CapturingScriptAgent:
+        async def arun(self, prompt, **kwargs):
+            seen_prompts.append(prompt)
+            return SimpleNamespace(
+                content=GroundedReelScript(
+                    title="Stop spinning wheels backwards",
+                    key_facts=["Voiceband max frequency is 4 kHz.", "PCM samples at 8 kHz (2x Nyquist)."],
+                    faux_comments=[
+                        FauxComment(
+                            author="@maya_notes",
+                            kind="connection",
+                            text="Notes and slides link Nyquist directly to 8kHz voice PCM.",
+                            receipts=[
+                                SourceRef(source="notes.md", location="page 1", quote="Nyquist requires 2x max frequency sampling."),
+                                SourceRef(source="slides.md", location="slide 3", quote="PCM voice uses 8kHz sampling."),
+                            ],
+                        )
+                    ],
+                    beats=[
+                        Beat(narration="Hook.", visual_cue="Wheel strobe"),
+                        Beat(narration="Mechanism.", visual_cue="8kHz wave"),
+                        Beat(narration="Payoff.", visual_cue="Clear signal"),
+                    ],
+                ),
+                metrics=None,
+            )
+
+    monkeypatch.setattr(pipeline.agents, "reel_script_agent", lambda skill, topic_id: CapturingScriptAgent())
+    monkeypatch.setattr(pipeline.agents, "reel_html_agent", lambda skill, topic_id: FakeAgent(VALID_HTML))
+
+    asyncio.run(pipeline.sync_library())
+
+    assert len(seen_prompts) == 1
+    assert "Nyquist requires 2x max frequency sampling." in seen_prompts[0]
+    assert "PCM voice uses 8kHz sampling." in seen_prompts[0]
+    topics = records.list_topics()
+    assert [t["status"] for t in topics] == ["ready", "pending"]
+    assert len(topics[0]["key_facts"]) == 2
+    assert len(topics[0]["faux_comments"]) == 1
+    bundle = bundles.get_bundle(topics[0]["id"])
+    assert len(bundle["faux_comments"]) == 1
+    assert bundle["faux_comments"][0]["receipts"][0]["source"] == "notes.md"
+
+
+def test_provider_file_ready_skips_redundant_polling(db, monkeypatch):
+    records.add_document("doc.pdf", b"%PDF-1.4 fake")
+    uploads = []
+    polls = []
+
+    monkeypatch.setattr(records, "upload_provider_file", lambda filename, raw: uploads.append(filename) or "file_ready1")
+    monkeypatch.setattr(records, "wait_for_provider_file", lambda file_id, deadline: polls.append(file_id))
+
+    corpus.library_payload("one")
+    corpus.library_payload("two")
+    corpus.library_payload("three")
+
+    assert uploads == ["doc.pdf"]
+    assert polls == ["file_ready1"]
+
+
+def test_analyze_beat_frames_detects_blank_static_and_animated():
+    import numpy as np
+    import pymupdf
+
+    def to_png(arr: np.ndarray) -> bytes:
+        h, w, _ = arr.shape
+        pix = pymupdf.Pixmap(pymupdf.csRGB, w, h, arr.tobytes(), False)
+        return pix.tobytes("png")
+
+    blank = np.zeros((200, 120, 3), dtype=np.uint8)
+    vis_blank, mot_blank = verifier.analyze_beat_frames([to_png(blank), to_png(blank), to_png(blank)])
+    assert vis_blank == 0 and mot_blank == 0
+
+    static = blank.copy()
+    static[50:120, 20:90] = [255, 255, 255]
+    vis_static, mot_static = verifier.analyze_beat_frames([to_png(static), to_png(static), to_png(static)])
+    assert vis_static > 250 and mot_static == 0
+
+    anim1 = blank.copy()
+    anim1[50:90, 20:50] = [255, 255, 255]
+    anim2 = blank.copy()
+    anim2[80:120, 40:70] = [255, 255, 255]
+    anim3 = blank.copy()
+    anim3[100:140, 60:90] = [255, 255, 255]
+    vis_anim, mot_anim = verifier.analyze_beat_frames([to_png(anim1), to_png(anim2), to_png(anim3)])
+    assert vis_anim > 250 and mot_anim > 80
+
+
+def test_visual_verifier_retries_broken_beat_and_saves_verified(db, monkeypatch):
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    monkeypatch.delenv("SAVANT_SKIP_VISUAL_VERIFY", raising=False)
+    seed_library()
+    monkeypatch.setattr(
+        pipeline.agents, "curriculum_agent",
+        lambda run_key: FakeAgent(CurriculumPlan(library_title="Signals", topics=[make_topic()])),
+    )
+    monkeypatch.setattr(
+        pipeline.agents, "reel_script_agent",
+        lambda skill, topic_id: FakeAgent(ReelScript(title="Hook", beats=[
+            Beat(narration="One.", visual_cue="Scene 1"),
+            Beat(narration="Two.", visual_cue="Scene 2"),
+        ])),
+    )
+    prompts_seen = []
+
+    class RecordingHtmlAgent:
+        async def arun(self, prompt, **kwargs):
+            prompts_seen.append(prompt)
+            return SimpleNamespace(content=VALID_HTML, metrics=None)
+
+    monkeypatch.setattr(pipeline.agents, "reel_html_agent", lambda skill, topic_id: RecordingHtmlAgent())
+
+    verify_calls = []
+
+    async def flaky_verify(html, scenes):
+        verify_calls.append(len(scenes))
+        if len(verify_calls) == 1:
+            raise ValueError("Beat 2 rendered blank/invisible (visible_pixels=0)")
+
+    monkeypatch.setattr(pipeline.verifier, "verify_scenes", flaky_verify)
+    asyncio.run(pipeline.sync_library())
+
+    assert len(verify_calls) == 2
+    assert "Beat 2 rendered blank/invisible" in prompts_seen[1]
+    topics = records.list_topics()
+    assert topics[0]["status"] == "ready"
+    assert bundles.get_bundle(topics[0]["id"])["verified"] is True
+
+
+def test_verify_and_retry_unverified_discards_broken_bundle(db, monkeypatch):
+    monkeypatch.delenv("SAVANT_SKIP_VISUAL_VERIFY", raising=False)
+    seed_library()
+    topics = records.replace_topics([make_topic().model_dump()], initial_batch=1)
+    tid = topics[0]["id"]
+    records.set_topic_skill(tid, "minimalistic-graphics")
+    records.set_topic_status(tid, "ready")
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(tid),
+        "Broken Reel",
+        [{"narration": "Beat 1.", "start": 0.0, "duration": 4.0}, {"narration": "Beat 2.", "start": 4.0, "duration": 4.0}],
+        html=VALID_HTML,
+        verified=False,
+    )
+    assert len(bundles.feed_items()) == 1
+
+    async def fail_verify(html, scenes):
+        raise ValueError("Beat 2 rendered blank/invisible")
+
+    requeued_scheduled = []
+    monkeypatch.setattr(pipeline.verifier, "verify_scenes", fail_verify)
+    monkeypatch.setattr(pipeline, "schedule_topic", lambda topic_id: requeued_scheduled.append(topic_id))
+
+    result = asyncio.run(pipeline.verify_and_retry_unverified())
+
+    assert result == [tid]
+    assert bundles.feed_items() == []
+    assert records.get_topic(tid)["status"] == "queued"
+    assert requeued_scheduled == [tid]
+
+
+def test_allowed_hosts_and_origins_env_configuration(db, monkeypatch):
+    from backend import app as backend_app
+
+    monkeypatch.delenv("ALLOWED_HOSTS", raising=False)
+    assert backend_app._allowed_hosts() == ["localhost", "127.0.0.1", "testserver"]
+
+    monkeypatch.setenv("ALLOWED_HOSTS", "demo.example.com, *.trycloudflare.com")
+    assert backend_app._allowed_hosts() == [
+        "localhost", "127.0.0.1", "testserver", "demo.example.com", "*.trycloudflare.com"
+    ]
+
+    monkeypatch.setenv("ALLOWED_HOSTS", "*")
+    assert backend_app._allowed_hosts() == ["*"]
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://demo.example.com/")
+    with TestClient(main.app) as client:
+        assert client.get("/api/health", headers={"Origin": "https://demo.example.com"}).status_code == 200
+        assert client.get("/api/health", headers={"Origin": "https://evil.example.com"}).status_code == 403
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "*")
+    with TestClient(main.app) as client:
+        assert client.get("/api/health", headers={"Origin": "https://any.example.com"}).status_code == 200
+
+
+def test_cache_stats_prefers_script_usage_over_html_tokens(db):
+    seed_library()
+    topics = records.replace_topics([make_topic().model_dump()], initial_batch=1)
+    tid = topics[0]["id"]
+    records.set_topic_status(tid, "ready")
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(tid),
+        "Cached Reel",
+        [{"narration": "Beat 1.", "start": 0.0, "duration": 4.0}],
+        html=VALID_HTML,
+        usage={"input_tokens": 1000, "cache_read_tokens": 900, "output_tokens": 100},
+        script_usage={"input_tokens": 500, "cache_read_tokens": 450, "output_tokens": 50},
+    )
+    stats = records.cache_stats()
+    assert stats["input_tokens"] == 500
+    assert stats["cache_read_tokens"] == 450
+    assert stats["cache_pct"] == 90
+
+
+def test_export_uses_strict_sandbox_and_self_scaling_script(db):
+    from backend import export as bundle_export
+
+    exported = bundle_export.build_standalone_html({
+        "title": "Strict Sandbox Reel",
+        "html": "<!doctype html><html><body><div id='stage'>hi</div></body></html>",
+        "scenes": [{"narration": "Hello world.", "start": 0.0, "duration": 3.0}],
+    })
+    assert 'sandbox="allow-scripts"' in exported
+    assert "allow-same-origin" not in exported
+    assert "savantScaled" in exported
+    assert "contentDocument" not in exported
+    assert "/api/animation-assets/" not in exported
+
+
+def test_feed_items_appends_new_reels_at_bottom(db):
+    seed_library()
+    topics = records.replace_topics([
+        make_topic(title="Older Topic").model_dump(),
+        make_topic(title="Newer Topic").model_dump(),
+    ], initial_batch=2)
+    older_id, newer_id = topics[0]["id"], topics[1]["id"]
+    records.set_topic_skill(older_id, "graph")
+    records.set_topic_skill(newer_id, "sims")
+
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(older_id),
+        "Older Reel",
+        [{"narration": "First.", "start": 0.0, "duration": 3.0}],
+        html=VALID_HTML,
+    )
+    older = bundles.get_bundle(older_id)
+    older["created_at"] = "2026-01-01T00:00:00+00:00"
+    bundles._write_bundle(older)
+
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(newer_id),
+        "Newer Reel",
+        [{"narration": "Second.", "start": 0.0, "duration": 3.0}],
+        html=VALID_HTML,
+    )
+    newer = bundles.get_bundle(newer_id)
+    newer["created_at"] = "2026-01-02T00:00:00+00:00"
+    bundles._write_bundle(newer)
+
+    items = bundles.feed_items()
+    assert [item["bundle_id"] for item in items] == [older_id, newer_id]
+

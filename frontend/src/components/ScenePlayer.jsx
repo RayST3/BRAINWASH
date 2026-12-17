@@ -5,6 +5,8 @@ import Icon from "./Icons";
 export default function ScenePlayer({ bundle, bundleId, active, muted }) {
   const [sceneIndex, setSceneIndex] = useState(0);
   const [playing, setPlaying] = useState(true);
+  const [stageBox, setStageBox] = useState({ width: 0, height: 0 });
+  const containerRef = useRef(null);
   const iframeRef = useRef(null);
   const audioRef = useRef(null);
   const fillRef = useRef(null);
@@ -18,6 +20,40 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
       ? scene.start
       : bundle.scenes.slice(0, sceneIndex).reduce((sum, item) => sum + Math.max(1, Number(item.duration) || 10), 0))
     : 0;
+
+  useEffect(() => {
+    const el = containerRef.current;
+    if (!el || !active) {
+      setStageBox({ width: 0, height: 0 });
+      return;
+    }
+    const update = () => {
+      if (el.clientWidth > 0 && el.clientHeight > 0) {
+        setStageBox({ width: el.clientWidth, height: el.clientHeight });
+      }
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      setStageBox({ width: 520, height: 920 });
+      return;
+    }
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [active]);
+
+  const readySize = stageBox.width > 0 && stageBox.height > 0;
+  const MIN_STAGE_W = 540;
+  const stageScale = readySize && stageBox.width < MIN_STAGE_W ? stageBox.width / MIN_STAGE_W : 1;
+  const frameStyle =
+    stageScale < 1
+      ? {
+          width: `${MIN_STAGE_W}px`,
+          height: `${Math.round(stageBox.height / stageScale)}px`,
+          transform: `scale(${stageScale})`,
+          transformOrigin: "top left",
+        }
+      : undefined;
 
   useEffect(() => {
     setSceneIndex(0);
@@ -57,12 +93,25 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
     return () => cancelAnimationFrame(rafRef.current);
   }, [active, playing, scene, total, beatStart]);
 
-  const seekCurrent = () => {
-    iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
+  const withFitStage = (html) => {
+    if (!html) return html;
+    const script = `<script>(function(){function fit(){if(!document.body)return;var vw=window.innerWidth,vh=window.innerHeight;if(!vw||!vh)return;for(var i=0;i<document.body.children.length;i++){var el=document.body.children[i];if(el.tagName==="SCRIPT"||el.tagName==="STYLE"||el.tagName==="SVG"||el.tagName==="CANVAS")continue;var w=el.offsetWidth,h=el.offsetHeight;if(w>vw+4||h>vh+4){var s=Math.min(vw/w,vh/h);el.dataset.savantScaled="1";el.style.position="fixed";el.style.top="50%";el.style.left="50%";el.style.transformOrigin="center center";el.style.transform="translate(-50%,-50%) scale("+s+")";}else if(el.dataset.savantScaled){delete el.dataset.savantScaled;el.style.position="";el.style.top="";el.style.left="";el.style.transformOrigin="";el.style.transform="";}}}if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",fit);else fit();window.addEventListener("load",fit);window.addEventListener("resize",fit);})();</script>`;
+    return html.includes("</body>") ? html.replace("</body>", `${script}</body>`) : `${html}${script}`;
   };
 
+  const seekCurrent = () => {
+    const win = iframeRef.current?.contentWindow;
+    if (!win) return;
+    win.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
+    requestAnimationFrame(() => {
+      iframeRef.current?.contentWindow?.postMessage({ type: "seek", time: beatStart + elapsed.current }, "*");
+    });
+  };
+
+  const frameHtml = withFitStage(continuous ? bundle.html : (scene?.html || ""));
+
   return (
-    <div className="scene-player" onClick={() => setPlaying((value) => !value)}>
+    <div ref={containerRef} className="scene-player" onClick={() => setPlaying((value) => !value)}>
       <div className="progress-bars">
         {bundle.scenes.map((item, index) => (
           <span key={index} className={`progress-seg ${index < sceneIndex ? "done" : ""}`}>
@@ -70,14 +119,18 @@ export default function ScenePlayer({ bundle, bundleId, active, muted }) {
           </span>
         ))}
       </div>
-      <iframe
-        ref={iframeRef}
-        className="scene-frame"
-        title={continuous ? bundle.title : `scene ${sceneIndex + 1}`}
-        sandbox="allow-scripts"
-        srcDoc={continuous ? bundle.html : (scene?.html || "")}
-        onLoad={seekCurrent}
-      />
+      {active && readySize && (
+        <iframe
+          key={`${bundleId}-${continuous ? "full" : sceneIndex}`}
+          ref={iframeRef}
+          className="scene-frame"
+          style={frameStyle}
+          title={continuous ? bundle.title : `scene ${sceneIndex + 1}`}
+          sandbox="allow-scripts"
+          srcDoc={frameHtml}
+          onLoad={seekCurrent}
+        />
+      )}
       <audio ref={audioRef} preload="auto" />
       {!playing && (
         <div className="play-indicator">

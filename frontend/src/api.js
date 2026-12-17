@@ -53,6 +53,7 @@ export const api = {
   likeBundle: (id) => request(`/api/bundles/${id}/like`, { method: "POST" }),
   comments: (id) => request(`/api/bundles/${id}/comments`),
   ask: (id, question) => request(`/api/bundles/${id}/comments`, jsonPost({ question })),
+  exportUrl: (id) => `/api/bundles/${id}/export`,
   audioUrl: (id, index) => `/api/bundles/${id}/scenes/${index}/audio`,
   dms: () => request("/api/dms"),
   dm: (id) => request(`/api/dms/${id}`),
