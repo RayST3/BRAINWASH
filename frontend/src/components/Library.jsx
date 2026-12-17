@@ -1,28 +1,30 @@
 import { useState } from "react";
 import { api } from "../api";
-import { formatCount, kindLabel, statusLabel } from "../utils";
+import { formatCount, statusLabel } from "../utils";
 import Icon from "./Icons";
 
 function megabytes(bytes) {
   return `${((Number(bytes) || 0) / (1024 * 1024)).toFixed(1)} MB`;
 }
 
-function sourceLabel(source) {
-  return source.kind === "text" ? `${formatCount(source.tokens)} tokens` : megabytes(source.bytes);
+function docLabel(doc) {
+  return doc.kind_type === "text" ? `${formatCount(doc.tokens)} tokens` : megabytes(doc.bytes);
 }
 
-function packLabel(pack) {
-  const actual = pack.analyst_usage?.input_tokens;
+function libraryMeter(library) {
+  if (!library) return "0 tokens";
+  const actual = library.curriculum_usage?.input_tokens;
   if (actual) return `${formatCount(actual)} tokens (Savant usage)`;
+  const corpus = library.corpus || {};
   const parts = [];
-  if (pack.corpus.tokens) parts.push(`~${formatCount(pack.corpus.tokens)} text tokens`);
-  if (pack.corpus.files) parts.push(`${pack.corpus.files} docs`);
-  if (pack.corpus.images) parts.push(`${pack.corpus.images} images`);
+  if (corpus.tokens) parts.push(`~${formatCount(corpus.tokens)} text tokens`);
+  if (corpus.files) parts.push(`${corpus.files} docs`);
+  if (corpus.images) parts.push(`${corpus.images} images`);
   if (!parts.length) parts.push("0 tokens");
   return parts.join(" · ");
 }
 
-export default function Library({ packs, progress = {}, onRefresh, onUpload }) {
+export default function Library({ library, stage, onRefresh, onUpload }) {
   const [busyId, setBusyId] = useState("");
   const [error, setError] = useState("");
 
@@ -39,80 +41,108 @@ export default function Library({ packs, progress = {}, onRefresh, onUpload }) {
     }
   };
 
+  const docs = library?.documents || [];
+  const topics = library?.topics || [];
+  const pendingCount = topics.filter((topic) => topic.status === "pending").length;
+
   return (
     <div className="screen-scroll">
       <header className="screen-header">
         <h1>Library</h1>
-        <button className="icon-btn" onClick={onUpload} aria-label="Add pack"><Icon name="plus" /></button>
+        <button className="icon-btn" onClick={onUpload} aria-label="Add documents"><Icon name="plus" /></button>
       </header>
 
       {error && <p className="error">{error}</p>}
-      {!packs.length && <p className="muted center">No packs yet. Upload textbooks, slides or past exams.</p>}
+      {!docs.length && (
+        <div className="empty-screen small">
+          <p className="muted center">No documents yet. Upload textbooks, slides, notes, or URLs—Savant holds your entire library in memory.</p>
+          <button className="primary" onClick={onUpload}>Add documents</button>
+        </div>
+      )}
 
-      {packs.map((pack) => (
-        <article className="pack-card" key={pack.id}>
+      {docs.length > 0 && (
+        <article className="pack-card">
           <header className="pack-head">
             <div>
-              <h2>{pack.title}</h2>
-              <p className="muted">{pack.sources.length} sources · {megabytes(pack.corpus.bytes)} · {packLabel(pack)}</p>
+              <h2>{library?.title || "Study Library"}</h2>
+              <p className="muted">
+                {docs.length} source{docs.length === 1 ? "" : "s"} · {megabytes(library?.corpus?.bytes)} · {libraryMeter(library)}
+              </p>
             </div>
-            <span className={`status status-${pack.status}`}>{statusLabel(pack.status)}</span>
+            <span className={`status status-${library?.status || "idle"}`}>{statusLabel(library?.status || "idle")}</span>
           </header>
 
           <p className="meter-label">
-            {packLabel(pack)} · no retrieval
+            {stage && library?.status !== "ready" && library?.status !== "failed"
+              ? stage
+              : `${libraryMeter(library)} · whole-library memory · 0 RAG`}
           </p>
 
-          {progress[pack.id] && pack.status !== "ready" && pack.status !== "failed" && (
-            <p className="meter-label">{progress[pack.id]}</p>
-          )}
-
-          {pack.error && <p className="error">{pack.error}</p>}
+          {library?.error && <p className="error">{library.error}</p>}
 
           <ul className="source-list">
-            {pack.sources.map((source) => (
-              <li key={source.filename}>
-                <span>{source.filename}</span>
-                <span className="muted">{sourceLabel(source)}</span>
+            {docs.map((doc) => (
+              <li key={doc.id}>
+                <span>{doc.filename}</span>
+                <span className="muted" style={{ display: "flex", alignItems: "center", gap: 8 }}>
+                  {docLabel(doc)}
+                  <button
+                    className="icon-btn"
+                    onClick={() => act(doc.id, () => api.deleteDocument(doc.id))}
+                    disabled={busyId === doc.id}
+                    aria-label={`Delete ${doc.filename}`}
+                  >
+                    <Icon name="trash" size={14} />
+                  </button>
+                </span>
               </li>
             ))}
           </ul>
 
-          {pack.insights?.length > 0 && (
-            <details className="insight-list">
-              <summary>{pack.insights.length} insights</summary>
-              {pack.insights.map((insight) => (
-                <div className="insight-row" key={insight.id}>
-                  <span className={`kind-badge kind-${insight.insight_kind}`}>{kindLabel(insight.insight_kind)}</span>
-                  <span className="insight-title">{insight.title}</span>
-                  <span className={`status status-${insight.status}`}>{statusLabel(insight.status)}</span>
-                  {insight.skill && <span className="muted small">{insight.skill}</span>}
-                  {insight.status === "failed" && (
-                    <button
-                      className="icon-btn"
-                      onClick={() => act(insight.id, () => api.retryInsight(insight.id))}
-                      aria-label="Retry reel"
-                    >
-                      <Icon name="refresh" size={16} />
-                    </button>
-                  )}
-                </div>
-              ))}
-            </details>
-          )}
-
           <footer className="pack-actions">
-            {pack.status === "failed" && (
-              <button onClick={() => act(pack.id, () => api.regeneratePack(pack.id))} disabled={busyId === pack.id}>
-                Regenerate
+            {pendingCount > 0 && (
+              <button onClick={() => act("more", () => api.moreReels())} disabled={busyId === "more"}>
+                Generate next {Math.min(4, pendingCount)} ({pendingCount} left)
               </button>
             )}
-            <button className="danger" onClick={() => act(pack.id, () => api.deletePack(pack.id))} disabled={busyId === pack.id}>
-              <Icon name="trash" size={16} /> Delete
+            <button onClick={() => act("rebuild", () => api.rebuildLibrary())} disabled={busyId === "rebuild" || library?.status === "processing"}>
+              Rebuild curriculum
             </button>
           </footer>
         </article>
-      ))}
+      )}
+
+      {topics.length > 0 && (
+        <article className="pack-card">
+          <header className="pack-head">
+            <div>
+              <h2>Topic Roadmap</h2>
+              <p className="muted">{topics.length} teaching topics mapped across your library</p>
+            </div>
+          </header>
+
+          <div className="insight-list" style={{ marginTop: 8 }}>
+            {topics.map((topic) => (
+              <div className="insight-row" key={topic.id}>
+                <span className="kind-badge">{topic.chapter_ref || "Topic"}</span>
+                <span className="insight-title">{topic.title}</span>
+                <span className={`status status-${topic.status}`}>{statusLabel(topic.status)}</span>
+                {topic.skill && <span className="muted small">{topic.skill}</span>}
+                {(topic.status === "pending" || topic.status === "failed") && (
+                  <button
+                    className="icon-btn"
+                    onClick={() => act(topic.id, () => (topic.status === "failed" ? api.retryTopic(topic.id) : api.generateTopic(topic.id)))}
+                    disabled={busyId === topic.id}
+                    aria-label={topic.status === "failed" ? "Retry reel" : "Generate reel"}
+                  >
+                    <Icon name={topic.status === "failed" ? "refresh" : "play"} size={15} />
+                  </button>
+                )}
+              </div>
+            ))}
+          </div>
+        </article>
+      )}
     </div>
   );
 }

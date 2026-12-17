@@ -6,6 +6,8 @@ requires-python = ">=3.11"
 dependencies = [
     "agno[github,os,sqlite,website]>=3.3.4",
     "fastapi>=0.115,<1",
+    "google-genai>=1.0",
+    "groq>=0.18",
     "openai>=1.68,<3",
     "pocket-tts>=4.0.1",
     "pypdf>=7.4.0",

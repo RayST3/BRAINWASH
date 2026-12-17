@@ -44,11 +44,12 @@ function jsonPost(body) {
 export const api = {
   feed: () => request("/api/feed"),
   skills: () => request("/api/skills"),
-  packs: () => request("/api/packs"),
-  pack: (id) => request(`/api/packs/${id}`),
-  deletePack: (id) => request(`/api/packs/${id}`, { method: "DELETE" }),
-  regeneratePack: (id) => request(`/api/packs/${id}/regenerate`, { method: "POST" }),
-  retryInsight: (id) => request(`/api/insights/${id}/retry`, { method: "POST" }),
+  library: () => request("/api/library"),
+  deleteDocument: (id) => request(`/api/library/${id}`, { method: "DELETE" }),
+  rebuildLibrary: () => request("/api/library/rebuild", { method: "POST" }),
+  moreReels: () => request("/api/library/more", { method: "POST" }),
+  generateTopic: (id) => request(`/api/topics/${id}/generate`, { method: "POST" }),
+  retryTopic: (id) => request(`/api/topics/${id}/retry`, { method: "POST" }),
   likeBundle: (id) => request(`/api/bundles/${id}/like`, { method: "POST" }),
   comments: (id) => request(`/api/bundles/${id}/comments`),
   ask: (id, question) => request(`/api/bundles/${id}/comments`, jsonPost({ question })),
@@ -61,10 +62,10 @@ export const api = {
   upload(files) {
     const form = new FormData();
     for (const file of files) form.append("files", file);
-    return request("/api/packs", { method: "POST", body: form });
+    return request("/api/library", { method: "POST", body: form });
   },
   uploadUrl(url) {
-    return request("/api/packs/url", jsonPost({ url }));
+    return request("/api/library/url", jsonPost({ url }));
   },
 };
 

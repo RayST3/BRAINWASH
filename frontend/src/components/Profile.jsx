@@ -1,9 +1,10 @@
 import { formatCount } from "../utils";
 
-export default function Profile({ feed, packs, skills }) {
+export default function Profile({ feed, library, skills }) {
   const styles = new Set(feed.map((item) => item.skill));
-  const tokens = packs.reduce((sum, pack) => sum + (pack.corpus?.tokens || 0), 0);
-  const biggest = packs.reduce((max, pack) => Math.max(max, pack.corpus?.tokens || 0), 0);
+  const docs = library?.documents || [];
+  const topics = library?.topics || [];
+  const tokens = library?.curriculum_usage?.input_tokens || library?.corpus?.tokens || 0;
 
   return (
     <div className="screen-scroll">
@@ -12,22 +13,22 @@ export default function Profile({ feed, packs, skills }) {
       <section className="profile-card">
         <div className="avatar">S</div>
         <div>
-          <h2>Savant learner</h2>
-          <p className="muted">Personal feed · no retrieval</p>
+          <h2>{library?.title || "Savant learner"}</h2>
+          <p className="muted">Whole-library memory · 0 RAG</p>
         </div>
       </section>
 
       <section className="stats-grid">
-        <div className="stat"><strong>{packs.length}</strong><span>packs</span></div>
+        <div className="stat"><strong>{docs.length}</strong><span>documents</span></div>
+        <div className="stat"><strong>{topics.length}</strong><span>topics</span></div>
         <div className="stat"><strong>{feed.length}</strong><span>reels</span></div>
-        <div className="stat"><strong>{styles.size}</strong><span>styles seen</span></div>
         <div className="stat"><strong>{formatCount(tokens)}</strong><span>tokens in library</span></div>
       </section>
 
       <section className="panel">
         <h2>Context</h2>
         <p className="muted">
-          {formatCount(tokens)} tokens across your packs · largest pack {formatCount(biggest)} tokens · 0 RAG
+          {formatCount(tokens)} tokens across {docs.length} source{docs.length === 1 ? "" : "s"} · {styles.size} styles seen · 0 RAG
         </p>
       </section>
 

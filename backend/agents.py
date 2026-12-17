@@ -1,4 +1,4 @@
-"""Savant-backed Agno agents used by the feed pipeline."""
+"""Agno agents: SubQ Savant for whole-library reasoning/scripting, Gemini + Groq for HTML reels."""
 
 import asyncio
 import logging
@@ -11,14 +11,19 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.exceptions import ModelProviderError, ModelRateLimitError, RetryableModelProviderError
 from agno.media import File
+from agno.models.google import Gemini
+from agno.models.groq import Groq
 from agno.models.openai import OpenResponses
 
 from . import tools
-from .schemas import InsightList, ReelScript
+from .schemas import CurriculumPlan, ReelScript
 
 logger = logging.getLogger(__name__)
 
-MODEL_ID = "subq-savant-1.4"
+MODEL_ID = os.environ.get("SUBQ_MODEL", "subq-savant-1.4")
+REEL_HTML_PRIMARY_MODEL = "gemini-4-hydrogen"
+REEL_HTML_FALLBACK_1 = "gemini-3.8-flash"
+REEL_HTML_FALLBACK_2 = "qwen/qwen3.8-27b"
 
 
 class SavantResponses(OpenResponses):
@@ -30,46 +35,45 @@ class SavantResponses(OpenResponses):
             return {"type": "input_file", "file_id": file.id}
         return OpenResponses._format_file_for_input(file)
 
-ANALYST_INSTRUCTIONS = """You cross-examine a multi-document study pack. Read the ENTIRE pack in this one request.
-Return 6 to 8 insights that are only possible by holding the whole pack in memory:
-- contradiction: two sources disagree (textbook vs slides, old vs new edition, notes vs exam key)
-- recurrence: a detail from one place resurfaces, disguised, in distant material (a Week 2 edge case reappearing in several past finals)
-- gap: an exam-relevant topic the material forgets to cover, judged against the rest of the pack
-- connection: a non-obvious link that joins distant sources
-Rules:
-- Never summarize a single section. Every insight must involve at least two locations, preferably from different sources.
-- For every receipt give the exact source name as it appears in the corpus, the exact location (page, slide, lecture, question), and a VERBATIM quote copied from the source. Quotes must be long enough to be understood without the document.
-- Rank by how much the insight needs the whole pack. Put the sharpest first.
-- Do not write scripts, scenes, narration or audio. Return only the structured insight list."""
 
-REEL_SCRIPT_INSTRUCTIONS = """You turn ONE cross-examination insight into a punchy 2-to-4 beat script for a short vertical explainer reel.
-You receive the insight and its verbatim receipts. Never invent facts beyond the insight and receipts.
-Write 2 to 4 beats in the requested schema:
-- Beat 1: hook with the sharpest contradiction, recurrence, gap, or connection.
-- Middle beat(s): show the concrete receipts (name the sources/locations and quote or contrast them clearly).
-- Final beat: why it matters when studying the whole pack.
-Keep each beat's narration crisp, natural, and spoken (~12-26 words) since a text-to-speech engine reads it aloud and shows it as a caption.
-For each beat's visual_cue, describe bold, entertaining motion tailored to the selected visual style, noting which source/location labels appear on screen."""
+CURRICULUM_INSTRUCTIONS = """You read the user's ENTIRE study library (every textbook, lecture deck, notes, and URL) in this single request.
+Build a comprehensive, ordered CurriculumPlan of 15 to 45 bite-sized teaching reel topics spanning ALL chapters and sources in the library.
+Rules for topics:
+- Every topic MUST genuinely teach a core concept, mechanism, equation, protocol, or mental model—never write dry meta-trivia like "X is mentioned in Chapter 10 and Chapter 23".
+- Order topics logically (foundational concepts first, then deeper topics across every major chapter/section) and give each concrete `key_facts` from the material so the reel teaches accurately.
+Rules for `faux_comments` (seeded under each reel's comment section):
+- Put your cross-library detective work here: for every topic, attach 1 to 3 `faux_comments` written like smart classmates/TAs (`@handle`) spotting a genuine `contradiction`, `recurrence`, `gap`, or `connection` across distant chapters, slides, or exams.
+- Each faux comment MUST include 1–2 verbatim `receipts` (`source`, `location`, `quote`) copied directly from the library."""
+
+REEL_SCRIPT_INSTRUCTIONS = """You turn ONE study topic into an addictive, entertaining 3-to-4 beat social-media teaching reel.
+Think like the best science/tech short-form creators: teach the real concept deeply, NOT dry textbook summaries.
+Structure your 3–4 beats:
+- Beat 1 (Hook): Open with a scroll-stopping question, paradox, or vivid everyday analogy/metaphor ("Imagine...", "Here's why...", "Wait—how can..."). Never open with "In Chapter X...".
+- Beats 2–3 (Metaphor + Real Mechanism): Connect the analogy directly to how the real mechanism, formula, or rule works using the provided `key_facts`.
+- Beat 4 (Payoff): A crisp, memorable "aha" takeaway that sticks on exam day.
+Keep each beat's narration natural, punchy, and spoken (~12–24 words) because Pocket TTS reads it aloud and the player displays it as captions.
+Make every `visual_cue` dynamic, concrete, and tailored to the selected visual style."""
 
 PLAYBACK_CONTRACT = """Browser playback contract (follow strictly):
 - Full-bleed `html, body { margin:0; width:100%; height:100%; overflow:hidden; }`, adapting cleanly to mobile portrait or desktop without scrollbars.
-- Keep text, diagrams, and receipts inside the safe center zone (`top: 15%..78%`, `left: 6%..86%`) so top header badges, the right icon rail, and bottom captions stay clear.
+- Keep text, metaphors, and labels inside the safe center zone (`top: 15%..78%`, `left: 6%..86%`) so top badges, the right icon rail, and bottom captions stay clear.
 - Local libraries ONLY (no external URLs, CDNs, or `./vendor/`): `/api/animation-assets/gsap.min.js`, `/api/animation-assets/three.min.js`, or fonts from `/api/animation-assets/`.
 - SVG: `<svg viewBox="0 0 720 1280" preserveAspectRatio="xMidYMid meet" style="width:100%;height:100%;display:block">`. Canvas/Three.js: size to `window.innerWidth` x `window.innerHeight` (with `resize` listener).
 - Clock contract: expose `window.renderAt = function(time) { ... }` (0 to TOTAL_DURATION seconds, deterministic from `time` via paused `gsap.timeline({paused:true}).seek(time)` or pure time math). Call `window.renderAt(0)` at end. Add `window.addEventListener("message", e => { if (e.data && e.data.type === "seek") window.renderAt(Number(e.data.time) || 0); });`. No `requestAnimationFrame`, `setInterval`, or CSS `@keyframes`."""
 
-REEL_HTML_INSTRUCTIONS = """Write ONE self-contained, entertaining animated HTML document synced to the beat timestamps.
-Keep it crisp and fast (~90–160 lines total): clean procedural helpers, strong visual storytelling matching the chosen style, and exact verbatim receipt quotes + source/location labels visible on screen.
+REEL_HTML_INSTRUCTIONS = """You are an imaginative motion designer coding ONE entertaining, high-craft HTML animation reel that visually teaches a concept with metaphors and kinetic polish.
+Randomly select and embody the chosen animation skill's distinct aesthetic, palette, characters/props/3D objects, camera energy, and typography so the feed feels alive and unpredictable—never static boxes.
+Keep the HTML crisp and self-contained (~100–220 lines) with procedural helpers, smooth transitions synced to the beat timestamps, and clear on-screen visual labels (avoid dumping paragraphs of text).
 Return ONLY raw HTML starting with `<!doctype html>` and ending with `</html>`."""
 
-DOUBT_INSTRUCTIONS = """You answer a viewer's doubt about a reel in a context-maxxed study app.
-The viewer's ENTIRE document pack is attached with every question; there is no retrieval. Use it directly, including details far from the reel's topic.
-Ground every answer in the pack, citing source names and locations when you use them. If the pack does not cover it, say so.
+DOUBT_INSTRUCTIONS = """You answer a viewer's doubt about a teaching reel in a context-maxxed study app.
+The viewer's ENTIRE uploaded library (every textbook, lecture deck, and note) is attached with every question; there is no retrieval. Use it directly, including cross-chapter details and faux-comment leads.
+Ground answers in the library, citing document/chapter/page locations when useful. If the library does not cover it, say so.
 Keep answers short, clear and conversational."""
 
 DM_INSTRUCTIONS = """You are Savant, a friendly study assistant answering in a DM chat.
-The user's ENTIRE uploaded library (all packs) is attached with every message; there is no retrieval. Answer from it directly.
-Cite document names when useful, say when something is not covered, and keep replies conversational."""
+The user's ENTIRE uploaded library is attached with every message; there is no retrieval. Answer from it directly.
+Cite document/chapter names when useful, say when something is not covered, and keep replies conversational."""
 
 INGESTION_INSTRUCTIONS = """You fetch content from a URL and return it as clean Markdown.
 - For a GitHub URL use the GitHub tools: inspect the repository, read the README and the most relevant source files, and return a single Markdown bundle with repository metadata, the file tree and file contents.
@@ -105,7 +109,7 @@ def savant_model(
     max_output_tokens: int | None = None,
 ) -> SavantResponses:
     return SavantResponses(
-        id=MODEL_ID,
+        id=os.environ.get("SUBQ_MODEL", MODEL_ID),
         api_key=os.environ.get("SUBQ_API_KEY") or "not-provided",
         base_url=os.environ.get("SUBQ_BASE_URL", "https://api.subq.ai/v1"),
         timeout=float(os.environ.get("SUBQ_TIMEOUT", "600")),
@@ -115,6 +119,32 @@ def savant_model(
         reasoning={"effort": reasoning_effort},
         extra_body={"prompt_cache_key": prompt_cache_key} if prompt_cache_key else None,
     )
+
+
+def _google_api_key() -> str | None:
+    return os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY") or None
+
+
+def _groq_api_key() -> str | None:
+    return os.environ.get("GROQ_API_KEY") or None
+
+
+def reel_html_models() -> tuple:
+    """Build primary Gemini 4 Hydrogen model and fallbacks (Gemini 3.8 Flash -> Groq Qwen 3.8 27B)."""
+    primary_id = os.environ.get("REEL_HTML_PRIMARY_MODEL", REEL_HTML_PRIMARY_MODEL)
+    fallback_1_id = os.environ.get("REEL_HTML_FALLBACK_1", REEL_HTML_FALLBACK_1)
+    fallback_2_id = os.environ.get("REEL_HTML_FALLBACK_2", REEL_HTML_FALLBACK_2)
+    google_key = _google_api_key()
+    groq_key = _groq_api_key()
+    candidates = []
+    if google_key:
+        candidates.append(Gemini(id=primary_id, api_key=google_key, timeout=180))
+        candidates.append(Gemini(id=fallback_1_id, api_key=google_key, timeout=180))
+    if groq_key:
+        candidates.append(Groq(id=fallback_2_id, api_key=groq_key, timeout=180))
+    if not candidates:
+        return savant_model("low"), []
+    return candidates[0], candidates[1:]
 
 
 TRANSIENT_MARKERS = (
@@ -142,7 +172,7 @@ async def with_backoff(call, attempts: int = 5, base: float = 2.0, cap: float = 
             if not is_transient(exc) or attempt == attempts - 1:
                 raise
             delay = min(cap, base * (2 ** attempt)) * (0.5 + random.random())
-            logger.warning("Savant request failed transiently (%s); retrying in %.1fs", exc, delay)
+            logger.warning("Request failed transiently (%s); retrying in %.1fs", exc, delay)
             await asyncio.sleep(delay)
 
 
@@ -164,20 +194,20 @@ def ingestion_agent() -> Agent:
     )
 
 
-def analyst_agent(pack_id: str) -> Agent:
+def curriculum_agent(run_key: str = "library") -> Agent:
     return Agent(
-        name="analyst",
-        model=savant_model(os.environ.get("SUBQ_ANALYST_EFFORT", "low"), prompt_cache_key=pack_id),
+        name="curriculum",
+        model=savant_model(os.environ.get("SUBQ_ANALYST_EFFORT", "low"), prompt_cache_key="library"),
         db=database(),
         debug_mode=debug_enabled(),
-        session_id=f"analyst-{pack_id}",
-        output_schema=InsightList,
-        instructions=[ANALYST_INSTRUCTIONS],
+        session_id=f"curriculum-{run_key}",
+        output_schema=CurriculumPlan,
+        instructions=[CURRICULUM_INSTRUCTIONS],
         use_json_mode=False,
     )
 
 
-def reel_script_agent(skill: str, insight_id: str) -> Agent:
+def reel_script_agent(skill: str, topic_id: str) -> Agent:
     if skill not in tools.available_skills():
         raise ValueError(f"Unknown animation skill: {skill}")
     return Agent(
@@ -185,36 +215,40 @@ def reel_script_agent(skill: str, insight_id: str) -> Agent:
         model=savant_model("low"),
         db=database(),
         debug_mode=debug_enabled(),
-        session_id=f"reel-script-{insight_id}",
+        session_id=f"reel-script-{topic_id}",
         output_schema=ReelScript,
         instructions=[REEL_SCRIPT_INSTRUCTIONS, f"Selected animation skill: {skill}."],
         use_json_mode=False,
     )
 
 
-def reel_html_agent(skill: str, insight_id: str) -> Agent:
+def reel_html_agent(skill: str, topic_id: str) -> Agent:
     if skill not in tools.available_skills():
         raise ValueError(f"Unknown animation skill: {skill}")
+    primary_model, fallbacks = reel_html_models()
     assets = ", ".join(sorted(tools.animation_assets()))
+    all_skills = ", ".join(tools.available_skills())
     return Agent(
         name="reel-html",
-        model=savant_model(os.environ.get("SUBQ_REEL_EFFORT", "low")),
+        model=primary_model,
+        fallback_models=fallbacks or None,
         db=database(),
         debug_mode=debug_enabled(),
-        session_id=f"reel-html-{insight_id}",
+        session_id=f"reel-html-{topic_id}",
         instructions=[
             REEL_HTML_INSTRUCTIONS,
             PLAYBACK_CONTRACT,
             f"Available files under /api/animation-assets/: {assets}",
-            f"Style ({skill}): {tools.skill_brief(skill)}",
+            f"Available skill styles: {all_skills}. Randomly selected style for this reel: {skill}.",
+            f"Style direction ({skill}): {tools.skill_brief(skill)}",
         ],
     )
 
 
-def doubt_agent(conversation_id: str, prompt_cache_key: str) -> Agent:
+def doubt_agent(conversation_id: str) -> Agent:
     return Agent(
         name="doubt",
-        model=savant_model("low", prompt_cache_key=prompt_cache_key),
+        model=savant_model("low", prompt_cache_key="library"),
         db=database(),
         debug_mode=debug_enabled(),
         session_id=f"doubt-{conversation_id}",
@@ -225,7 +259,7 @@ def doubt_agent(conversation_id: str, prompt_cache_key: str) -> Agent:
 def dm_agent(thread_id: str) -> Agent:
     return Agent(
         name="dm",
-        model=savant_model("low", prompt_cache_key="all-packs"),
+        model=savant_model("low", prompt_cache_key="library"),
         db=database(),
         debug_mode=debug_enabled(),
         session_id=f"dm-{thread_id}",
@@ -237,11 +271,10 @@ def registered_agents() -> list[Agent]:
     skills = tools.available_skills()
     first = skills[0] if skills else "graph"
     return [
-        analyst_agent("template"),
+        curriculum_agent("template"),
         reel_script_agent(first, "template"),
         reel_html_agent(first, "template"),
-        doubt_agent("template", "template"),
+        doubt_agent("template"),
         dm_agent("template"),
         ingestion_agent(),
     ]
-

@@ -14,13 +14,20 @@ const TABS = [
   { id: "you", label: "You", icon: "user" },
 ];
 
-const EVENT_TYPES = new Set(["pack_progress", "reel_ready", "reel_failed", "insights_ready", "pack_ready", "pack_failed"]);
+const EVENT_TYPES = new Set([
+  "library_progress",
+  "curriculum_ready",
+  "reel_ready",
+  "reel_failed",
+  "library_ready",
+  "library_failed",
+]);
 
 export default function App() {
   const [tab, setTab] = useState("feed");
   const [feed, setFeed] = useState([]);
-  const [packs, setPacks] = useState([]);
-  const [packProgress, setPackProgress] = useState({});
+  const [library, setLibrary] = useState(null);
+  const [libraryStage, setLibraryStage] = useState("");
   const [skills, setSkills] = useState([]);
   const [muted, setMuted] = useState(true);
   const [loading, setLoading] = useState(true);
@@ -30,9 +37,9 @@ export default function App() {
 
   const refresh = useCallback(async () => {
     try {
-      const [feedData, packData] = await Promise.all([api.feed(), api.packs()]);
+      const [feedData, libraryData] = await Promise.all([api.feed(), api.library()]);
       setFeed(feedData);
-      setPacks(packData);
+      setLibrary(libraryData);
       setError("");
     } catch (err) {
       setError(err.message);
@@ -50,16 +57,12 @@ export default function App() {
     () =>
       subscribeEvents((event) => {
         if (!EVENT_TYPES.has(event.type)) return;
-        if (event.type === "pack_progress" && event.pack_id) {
-          setPackProgress((current) => ({ ...current, [event.pack_id]: event.stage }));
+        if (event.type === "library_progress") {
+          setLibraryStage(event.stage || "");
           return;
         }
-        if ((event.type === "pack_ready" || event.type === "pack_failed") && event.pack_id) {
-          setPackProgress((current) => {
-            const next = { ...current };
-            delete next[event.pack_id];
-            return next;
-          });
+        if (event.type === "library_ready" || event.type === "library_failed") {
+          setLibraryStage("");
         }
         clearTimeout(refreshTimer.current);
         refreshTimer.current = setTimeout(refresh, 900);
@@ -79,6 +82,8 @@ export default function App() {
       </button>
     ));
 
+  const hasPendingTopics = Boolean(library?.topics?.some((topic) => topic.status === "pending"));
+
   return (
     <div className="app">
       <main className="screen">
@@ -87,13 +92,25 @@ export default function App() {
             items={feed}
             loading={loading}
             muted={muted}
+            hasMoreTopics={hasPendingTopics}
+            onMoreReels={async () => {
+              await api.moreReels();
+              refresh();
+            }}
             onToggleMuted={() => setMuted((value) => !value)}
             onUpload={() => setUploadOpen(true)}
           />
         )}
         {tab === "dms" && <Dms />}
-        {tab === "library" && <Library packs={packs} progress={packProgress} onRefresh={refresh} onUpload={() => setUploadOpen(true)} />}
-        {tab === "you" && <Profile feed={feed} packs={packs} skills={skills} />}
+        {tab === "library" && (
+          <Library
+            library={library}
+            stage={libraryStage}
+            onRefresh={refresh}
+            onUpload={() => setUploadOpen(true)}
+          />
+        )}
+        {tab === "you" && <Profile feed={feed} library={library} skills={skills} />}
         {error && <div className="toast">{error}</div>}
       </main>
 

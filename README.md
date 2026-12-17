@@ -1,8 +1,11 @@
 # Savant Feed
 
-Upload your documents, GitHub repositories or websites once and get a personal, swipeable feed of short animated explainer videos. Each source is divided into chapters by SubQ Savant, and every chapter becomes its own narrated animation in a randomly chosen visual style so the feed never feels repetitive.
+Upload your textbooks, lecture slides, notes, GitHub repositories, or websites into one shared **Library**, and get a swipeable feed of engaging animated teaching reels.
 
-Built with [Agno](https://docs.agno.com) and AgentOS. SubQ Savant does the long-context work: one request reads the whole document and outlines it, and each chapter video is generated from the full source in parallel.
+Built with [Agno](https://docs.agno.com) and AgentOS:
+- **SubQ Savant (`subq-savant-1.4`)** holds your **entire Library** in one long-context window (no chunking, no RAG) to map out a full topic roadmap across all chapters/sources, write hook-and-metaphor teaching scripts, seed cross-library **faux comments** (`Contradiction`, `Recurrence`, `Gap`, `Connection` with verbatim receipts), and answer live Doubts and DMs.
+- **Gemini 4 Hydrogen** (with **Gemini 3.8 Flash** and **Groq Qwen 3.8 27B** fallbacks) generates self-contained HTML/GSAP/Three.js animations in randomly selected visual styles from `backend/skills/`.
+- **Kyutai Pocket TTS** narrates each beat locally on CPU with cached WAV output.
 
 ## Setup
 
@@ -12,36 +15,34 @@ Requirements: Python 3.11+, [uv](https://docs.astral.sh/uv/), Node.js and pnpm f
 uv sync --group dev
 pnpm --dir frontend install
 pnpm --dir frontend build
-$env:SUBQ_API_KEY = "your-key"
-uv run uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-Or load a `.env` file directly: `uv run --env-file .env uvicorn backend.main:app --port 8000`.
+Configure `.env` (see [.env.example](.env.example)):
+- `SUBQ_API_KEY` (required — powers whole-library curriculum, scripts, doubts, and DMs)
+- `GOOGLE_API_KEY` (recommended — powers `gemini-4-hydrogen` and `gemini-3.8-flash` for fast HTML reel rendering)
+- `GROQ_API_KEY` (optional fallback — powers `qwen/qwen3.8-27b`)
 
-Open `http://127.0.0.1:8000`. `.env.example` lists the optional environment variables.
+Run the server:
 
-## How it works
+```powershell
+uv run --env-file .env uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
 
-- **One chapter agent** takes any source: PDF, text, image, or a GitHub/website URL (fetched with Agno's built-in GitHub and website tools). It returns a structured chapter list, and for URLs it also stores the fetched Markdown as the source.
-- **One video agent per chapter** runs in parallel, with no concurrency cap. Each chapter is randomly assigned one of the animation skills in `backend/skills/`, loaded through Agno's native Skills support, and the finished HTML bundle is saved as soon as it is ready.
-- Chapters can fail independently; a retry endpoint regenerates just that chapter.
-- The feed ranks finished videos by recency and by the styles and chapters you like, so it adapts to you.
-- **Kyutai Pocket TTS** narrates each scene locally on CPU, with cached WAV output.
-- Sessions, runs and traces live in AgentOS storage; app data lives in SQLite (`SAVANT_DB_PATH`, default `data/sessions.sqlite3`).
+Open `http://127.0.0.1:8000`.
 
 ## API
 
-- `POST /api/documents` - upload one or more files
-- `POST /api/documents/url` - add a GitHub repository or website
-- `GET /api/documents`, `GET /api/documents/{id}`, `DELETE /api/documents/{id}`
-- `GET /api/feed` - your ranked video feed
-- `GET /api/bundles/{id}` - scenes (HTML, narration, duration)
+- `GET /api/library` - unified Library documents, token stats, and mapped topic roadmap
+- `POST /api/library`, `POST /api/library/url` - upload files or ingest a GitHub/website URL
+- `DELETE /api/library/{id}` - remove a document
+- `POST /api/library/rebuild`, `POST /api/library/more` - rebuild curriculum or generate the next batch of reels
+- `POST /api/topics/{id}/generate`, `POST /api/topics/{id}/retry` - generate or retry a specific topic reel
+- `GET /api/feed` - ranked reel feed
+- `GET /api/bundles/{id}` - continuous HTML animation, beat narration/durations, and seeded faux comments
 - `GET /api/bundles/{id}/scenes/{index}/audio` - Pocket TTS narration
-- `POST /api/chapters/{id}/like`, `POST /api/chapters/{id}/retry`
-- `GET /api/events` - live pipeline events (SSE)
-- `GET /api/skills` - available animation skills
-
-AgentOS adds its own routes for agents, sessions and runs under `/agents` and `/sessions`.
+- `GET /api/bundles/{id}/comments`, `POST /api/bundles/{id}/comments` - seeded cross-library faux comments + live whole-library doubts
+- `GET /api/dms`, `POST /api/dms`, `POST /api/dms/{id}/messages` - full-library DM chat
+- `GET /api/events` - live pipeline progress (SSE)
 
 ## Tests
 
@@ -49,7 +50,3 @@ AgentOS adds its own routes for agents, sessions and runs under `/agents` and `/
 uv run pytest
 pnpm --dir frontend test
 ```
-
-## Using Savant
-
-SubQ Savant is the only language model in the app. Its long context is what makes the product possible: the whole uploaded document (or fetched repository) is analyzed in a single request to produce the chapter structure, and every parallel chapter job receives the full source again rather than a retrieval snippet. The model is configured through `SUBQ_BASE_URL` and `SUBQ_MODEL` and is accessed with Agno's OpenAI-compatible Responses adapter.

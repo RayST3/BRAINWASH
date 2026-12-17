@@ -3,8 +3,9 @@ import { prefetchBundle } from "../api";
 import Icon from "./Icons";
 import ReelCard from "./ReelCard";
 
-export default function Feed({ items, loading, muted, onToggleMuted, onUpload }) {
+export default function Feed({ items, loading, muted, hasMoreTopics, onMoreReels, onToggleMuted, onUpload }) {
   const [activeId, setActiveId] = useState(null);
+  const [loadingMore, setLoadingMore] = useState(false);
   const containerRef = useRef(null);
 
   useEffect(() => {
@@ -44,11 +45,21 @@ export default function Feed({ items, loading, muted, onToggleMuted, onUpload })
     return (
       <div className="empty-screen">
         <h1>Your feed is empty</h1>
-        <p>Upload a semester pack - textbooks, slides, past exams - and Savant cross-examines it into reels.</p>
+        <p>Upload textbooks, slides, or notes—Savant holds your entire library in memory and turns topics into entertaining reels.</p>
         <button className="primary" onClick={onUpload}>Upload documents</button>
       </div>
     );
   }
+
+  const triggerMore = async () => {
+    if (loadingMore || !onMoreReels) return;
+    setLoadingMore(true);
+    try {
+      await onMoreReels();
+    } finally {
+      setLoadingMore(false);
+    }
+  };
 
   return (
     <div className="feed" ref={containerRef}>
@@ -61,6 +72,15 @@ export default function Feed({ items, loading, muted, onToggleMuted, onUpload })
           onToggleMuted={onToggleMuted}
         />
       ))}
+      {hasMoreTopics && (
+        <section className="reel empty-screen">
+          <h2>More topics ready in your library</h2>
+          <p>Generate the next 4 teaching reels from your roadmap.</p>
+          <button className="primary" onClick={triggerMore} disabled={loadingMore}>
+            {loadingMore ? "Queuing..." : "Generate next 4 reels"}
+          </button>
+        </section>
+      )}
       <button className="upload-fab" onClick={onUpload} aria-label="Upload documents">
         <Icon name="plus" />
       </button>

@@ -1,28 +1,34 @@
-"""Generation orchestration: analyst pass, parallel reel workers, doubts and DMs."""
+"""Generation orchestration: whole-library curriculum pass, parallel reel workers, doubts and DMs."""
 
 import asyncio
 import logging
+import os
 import random
 import re
 import time
+import uuid
 
 from agno.exceptions import ModelProviderError
 from agno.run.base import RunStatus
 
 from . import agents, bundles, corpus, narration, records, tools
-from .schemas import InsightList, ReelScript
+from .schemas import CurriculumPlan, ReelScript
 
 logger = logging.getLogger(__name__)
 
-ANALYST_TASK = (
-    "Cross-examine the entire pack above and return the structured insight list. "
-    "Only findings that require holding the whole pack in memory at once."
+CURRICULUM_TASK = (
+    "Read the entire library above and return the ordered CurriculumPlan of concrete, engaging teaching reel topics "
+    "spanning all chapters and sources, each with key_facts and cross-library faux_comments backed by verbatim receipts."
 )
 PDF_DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024
 
 _reel_semaphore = asyncio.Semaphore(3)
 _tasks: set[asyncio.Task] = set()
 _subscribers: set[asyncio.Queue] = set()
+
+
+def initial_batch_size() -> int:
+    return max(1, int(os.environ.get("INITIAL_REEL_BATCH", "4")))
 
 
 # --- Live events -----------------------------------------------------------
@@ -52,17 +58,28 @@ def _spawn(coro) -> asyncio.Task:
     return task
 
 
-def schedule_pack(pack_id: str) -> None:
-    _spawn(process_pack(pack_id))
+def schedule_library() -> None:
+    _spawn(sync_library())
 
 
-def schedule_insight(insight_id: str) -> None:
-    _spawn(generate_reel(insight_id))
+def schedule_topic(topic_id: str) -> None:
+    _spawn(generate_reel(topic_id))
+
+
+def schedule_batch(count: int = 4) -> list[str]:
+    pending = [topic for topic in records.list_topics() if topic["status"] == "pending"][:count]
+    if not pending:
+        return []
+    records.set_library_status("generating")
+    for topic in pending:
+        records.set_topic_status(topic["id"], "queued")
+        _spawn(generate_reel(topic["id"]))
+    return [topic["id"] for topic in pending]
 
 
 # --- Helpers ---------------------------------------------------------------
 
-async def _run_agent(agent, *args, label: str = "savant", **kwargs):
+async def _run_agent(agent, *args, label: str = "agent", **kwargs):
     started = time.perf_counter()
     result = agent.arun(*args, stream=True, yield_run_output=True, **kwargs)
     if hasattr(result, "__aiter__"):
@@ -70,6 +87,7 @@ async def _run_agent(agent, *args, label: str = "savant", **kwargs):
         last = None
         streamed_chars = 0
         last_log = started
+
         async def _consume():
             nonlocal run, last, streamed_chars, last_log
             async for item in result:
@@ -96,7 +114,7 @@ async def _run_agent(agent, *args, label: str = "savant", **kwargs):
                         if streamed_chars:
                             logger.info("[%s] streaming output (%d chars, %.0fs)...", label, streamed_chars, now_t - started)
                         else:
-                            logger.info("[%s] waiting on model reasoning (%.0fs)...", label, now_t - started)
+                            logger.info("[%s] waiting on model (%.0fs)...", label, now_t - started)
                         last_log = now_t
             await consumer
         finally:
@@ -111,11 +129,11 @@ async def _run_agent(agent, *args, label: str = "savant", **kwargs):
         cause = getattr(run, "error_cause", None)
         if not cause and isinstance(getattr(run, "content", None), str):
             cause = run.content.strip()
-        message = f"Savant run ended with {status or 'error'}: {cause or 'no details'}"
+        message = f"Model run ended with {status or 'error'}: {cause or 'no details'}"
         transient = any(marker in message.lower() for marker in agents.TRANSIENT_MARKERS)
         raise ModelProviderError(message=message, status_code=503 if transient else 400)
     if getattr(run, "content", None) is None:
-        raise ModelProviderError(message="Savant returned an empty response", status_code=400)
+        raise ModelProviderError(message="Model returned an empty response", status_code=400)
     usage = _usage(run)
     logger.info(
         "[%s] finished in %.1fs%s",
@@ -190,25 +208,19 @@ def _validate_html(raw: str) -> str:
     return html
 
 
-def _script_prompt(insight: dict) -> str:
-    receipts = "\n".join(
-        f'- {receipt["source"]} | {receipt["location"]}: "{receipt["quote"]}"'
-        for receipt in insight["receipts"]
-    )
+def _script_prompt(topic: dict) -> str:
+    facts = "\n".join(f"- {fact}" for fact in (topic.get("key_facts") or []))
     return (
-        f"Insight kind: {insight['insight_kind']}\n"
-        f"Title: {insight['title']}\n"
-        f"Summary: {insight['summary']}\n\n"
-        f"Receipts (verbatim):\n{receipts}\n\n"
-        "Write the 2-to-4 beat reel script now."
+        f"Chapter / Source: {topic.get('chapter_ref', 'Library')}\n"
+        f"Topic: {topic['title']}\n"
+        f"Core concept & intuition: {topic['concept_summary']}\n\n"
+        f"Concrete facts & mechanisms from the library to teach accurately:\n{facts}\n\n"
+        "Write an entertaining, hook-and-metaphor 3-to-4 beat teaching script now."
     )
 
 
-def _html_prompt(insight: dict, title: str, scenes: list[dict]) -> str:
-    receipts = "\n".join(
-        f'- {receipt["source"]} | {receipt["location"]}: "{receipt["quote"]}"'
-        for receipt in insight["receipts"]
-    )
+def _html_prompt(topic: dict, title: str, scenes: list[dict]) -> str:
+    facts = "\n".join(f"- {fact}" for fact in (topic.get("key_facts") or []))
     total_duration = round(sum(scene["duration"] for scene in scenes), 2)
     timeline = "\n".join(
         f"- Beat {idx + 1} [{scene['start']:.2f}s -> {scene['start'] + scene['duration']:.2f}s] "
@@ -217,21 +229,21 @@ def _html_prompt(insight: dict, title: str, scenes: list[dict]) -> str:
     )
     return (
         f"Reel title: {title}\n"
-        f"Insight kind: {insight['insight_kind']}\n"
+        f"Topic scope: {topic.get('chapter_ref', 'Library')}\n"
         f"Total duration: {total_duration:.2f}s\n\n"
         f"Beat schedule (sync window.renderAt(time) to these exact timestamps):\n{timeline}\n\n"
-        f"Receipts (verbatim — display exact source names, locations, and quotes visibly inside the safe area):\n{receipts}\n\n"
+        f"Key facts to visualize accurately (keep labels crisp):\n{facts}\n\n"
         "Write the complete self-contained HTML document now."
     )
 
 
 # --- Generation ------------------------------------------------------------
 
-async def _prepare_uploads(pack: dict) -> None:
-    short = pack["id"][:8]
-    for source in list(pack["sources"]):
-        filename = source["filename"]
-        path = records.get_source_path(pack["id"], filename)
+async def _prepare_uploads() -> None:
+    for doc in records.list_documents():
+        doc_id = doc["id"]
+        filename = doc["filename"]
+        path = records.get_source_path(filename)
         if path is None:
             continue
         suffix = path.suffix.lower()
@@ -240,18 +252,14 @@ async def _prepare_uploads(pack: dict) -> None:
         if suffix == ".pdf" and path.stat().st_size > PDF_DIRECT_UPLOAD_BYTES:
             try:
                 size_mb = path.stat().st_size / (1024 * 1024)
-                logger.info("[pack %s] Extracting text from %s (%.1f MB)...", short, filename, size_mb)
-                publish({"type": "pack_progress", "pack_id": pack["id"], "stage": f"Extracting text from {filename} ({size_mb:.1f} MB)..."})
+                logger.info("[library] Extracting text from %s (%.1f MB)...", filename, size_mb)
+                publish({"type": "library_progress", "stage": f"Extracting text from {filename} ({size_mb:.1f} MB)..."})
                 t0 = time.perf_counter()
-                filename = await asyncio.to_thread(records.convert_to_text, pack["id"], filename)
-                path = records.get_source_path(pack["id"], filename)
+                filename = await asyncio.to_thread(records.convert_to_text, doc_id)
+                path = records.get_source_path(filename)
                 suffix = ".txt"
-                logger.info("[pack %s] Extracted %s in %.1fs", short, filename, time.perf_counter() - t0)
-                publish({
-                    "type": "source_converted",
-                    "pack_id": pack["id"],
-                    "filename": filename,
-                })
+                logger.info("[library] Extracted %s in %.1fs", filename, time.perf_counter() - t0)
+                publish({"type": "source_converted", "filename": filename})
             except Exception as exc:
                 logger.warning("Local PDF extraction failed for %s (%s); trying provider upload", filename, exc)
         if path is None:
@@ -259,95 +267,88 @@ async def _prepare_uploads(pack: dict) -> None:
         if suffix in corpus.TEXT_EXTENSIONS and path.stat().st_size <= corpus.INLINE_TEXT_BYTES:
             continue
         try:
-            logger.info("[pack %s] Uploading %s to Savant Files API...", short, filename)
-            publish({"type": "pack_progress", "pack_id": pack["id"], "stage": f"Uploading {filename} to Savant..."})
+            logger.info("[library] Uploading %s to Savant Files API...", filename)
+            publish({"type": "library_progress", "stage": f"Uploading {filename} to Savant..."})
             t0 = time.perf_counter()
-            await asyncio.to_thread(records.ensure_uploaded, pack["id"], filename)
-            logger.info("[pack %s] Ready on Savant Files API: %s (%.1fs)", short, filename, time.perf_counter() - t0)
+            await asyncio.to_thread(records.ensure_uploaded, doc_id)
+            logger.info("[library] Ready on Savant Files API: %s (%.1fs)", filename, time.perf_counter() - t0)
         except (records.ProviderFileError, TimeoutError):
             if suffix != ".pdf":
                 raise
             logger.warning("Savant did not finish processing %s; extracting its text locally", filename)
-            publish({"type": "pack_progress", "pack_id": pack["id"], "stage": f"Extracting text locally from {filename}..."})
-            converted = await asyncio.to_thread(records.convert_to_text, pack["id"], filename)
-            publish({
-                "type": "source_converted",
-                "pack_id": pack["id"],
-                "filename": converted,
-            })
-            converted_path = records.get_source_path(pack["id"], converted)
+            publish({"type": "library_progress", "stage": f"Extracting text locally from {filename}..."})
+            converted = await asyncio.to_thread(records.convert_to_text, doc_id)
+            publish({"type": "source_converted", "filename": converted})
+            converted_path = records.get_source_path(converted)
             if converted_path and converted_path.stat().st_size > corpus.INLINE_TEXT_BYTES:
-                logger.info("[pack %s] Uploading extracted %s to Savant Files API...", short, converted)
-                await asyncio.to_thread(records.ensure_uploaded, pack["id"], converted)
+                logger.info("[library] Uploading extracted %s to Savant Files API...", converted)
+                await asyncio.to_thread(records.ensure_uploaded, doc_id)
 
 
-async def process_pack(pack_id: str) -> None:
-    pack = records.get_pack(pack_id)
-    if pack is None:
+async def sync_library() -> None:
+    docs = records.list_documents()
+    if not docs:
+        records.set_library_status("idle", None)
         return
-    short = pack_id[:8]
+    records.set_library_status("processing", None)
     try:
         agents.require_api_key()
-        if not pack["sources"]:
-            raise ValueError("This pack has no sources")
-        logger.info("[pack %s] Starting %r (%d source(s))", short, pack["title"], len(pack["sources"]))
-        publish({"type": "pack_uploading", "pack_id": pack_id})
-        await _prepare_uploads(pack)
-        pack = records.get_pack(pack_id)
-        agent = agents.analyst_agent(pack_id)
-        prompt, files, images = corpus.corpus_payload(pack, ANALYST_TASK)
+        logger.info("[library] Preparing %d document(s)...", len(docs))
+        publish({"type": "library_uploading"})
+        await _prepare_uploads()
+        stats = records.library_stats()
+        agent = agents.curriculum_agent(uuid.uuid4().hex[:8])
+        prompt, files, images = corpus.library_payload(CURRICULUM_TASK)
         logger.info(
-            "[pack %s] Cross-examining full pack (~%d text tokens, %d file(s), %d image(s))...",
-            short, pack["corpus"]["tokens"], len(files), len(images),
+            "[library] Mapping curriculum across full library (~%d text tokens, %d file(s), %d image(s))...",
+            stats["tokens"], len(files), len(images),
         )
-        publish({"type": "pack_progress", "pack_id": pack_id, "stage": "Cross-examining entire pack..."})
-        run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label=f"analyst {short}"))
+        publish({"type": "library_progress", "stage": "Reading whole library and mapping teaching topics..."})
+        run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label="curriculum"))
         result = run.content
-        if not isinstance(result, InsightList) or not 1 <= len(result.insights) <= 12:
-            raise ValueError("The analyst returned no insights")
-        for insight in result.insights:
-            if not insight.receipts or any(
-                not r.source.strip() or not r.location.strip() or not r.quote.strip()
-                for r in insight.receipts
-            ):
-                raise ValueError("An insight is missing verbatim receipts")
-        saved = records.replace_insights(pack_id, [insight.model_dump() for insight in result.insights])
-        records.update_pack(
-            pack_id,
-            title=(result.pack_title or pack["title"]).strip()[:120],
-            analyst_usage=_usage(run),
+        if not isinstance(result, CurriculumPlan) or not result.topics:
+            raise ValueError("Savant returned no curriculum topics")
+        for topic in result.topics:
+            if not topic.title.strip() or not topic.concept_summary.strip() or not topic.key_facts:
+                raise ValueError("A curriculum topic is missing title, summary, or key facts")
+        saved = records.replace_topics(
+            [topic.model_dump() for topic in result.topics],
+            initial_batch=initial_batch_size(),
+        )
+        records.update_library_state(
+            title=(result.library_title or "Study Library").strip()[:120],
+            curriculum_usage=_usage(run),
         )
     except Exception as exc:
-        logger.exception("Pack analysis failed for %s", pack_id)
-        records.set_pack_status(pack_id, "failed", str(exc))
-        publish({"type": "pack_failed", "pack_id": pack_id, "error": str(exc)})
+        logger.exception("Library curriculum pass failed")
+        records.set_library_status("failed", str(exc))
+        publish({"type": "library_failed", "error": str(exc)})
         return
 
-    logger.info("[pack %s] Found %d insights; generating reels...", short, len(saved))
-    records.set_pack_status(pack_id, "generating")
-    publish({"type": "pack_progress", "pack_id": pack_id, "stage": f"Generating {len(saved)} reels..."})
+    queued = [topic for topic in saved if topic["status"] == "queued"]
+    logger.info("[library] Mapped %d topics; generating first %d reels...", len(saved), len(queued))
+    records.set_library_status("generating")
+    publish({"type": "library_progress", "stage": f"Generating first {len(queued)} of {len(saved)} reels..."})
     publish({
-        "type": "insights_ready",
-        "pack_id": pack_id,
-        "insights": [{"id": insight["id"], "title": insight["title"], "kind": insight["insight_kind"]} for insight in saved],
+        "type": "curriculum_ready",
+        "topics": [{"id": t["id"], "title": t["title"], "chapter_ref": t["chapter_ref"]} for t in saved],
     })
-    await asyncio.gather(*(generate_reel(insight["id"]) for insight in saved))
+    await asyncio.gather(*(generate_reel(topic["id"]) for topic in queued))
 
 
-async def generate_reel(insight_id: str) -> None:
-    insight = records.get_insight(insight_id)
-    if insight is None:
+async def generate_reel(topic_id: str) -> None:
+    topic = records.get_topic(topic_id)
+    if topic is None:
         return
-    short = insight_id[:8]
+    short = topic_id[:8]
     skill = random.choice(tools.available_skills())
-    logger.info("[reel %s] Starting (%s): %s", short, skill, insight["title"])
-    records.set_insight_skill(insight_id, skill)
-    records.set_insight_status(insight_id, "generating")
+    logger.info("[reel %s] Starting (%s): %s", short, skill, topic["title"])
+    records.set_topic_skill(topic_id, skill)
+    records.set_topic_status(topic_id, "generating")
     publish({
         "type": "reel_started",
-        "insight_id": insight_id,
-        "pack_id": insight["pack_id"],
-        "title": insight["title"],
+        "topic_id": topic_id,
+        "title": topic["title"],
         "skill": skill,
     })
     try:
@@ -356,10 +357,10 @@ async def generate_reel(insight_id: str) -> None:
         script = None
         last_error: Exception | None = None
         for attempt in range(2):
-            script_agent = agents.reel_script_agent(skill, insight_id)
-            prompt = _script_prompt(insight)
+            script_agent = agents.reel_script_agent(skill, topic_id)
+            prompt = _script_prompt(topic)
             if attempt:
-                prompt += "\n\nYour previous response was invalid. Return 2-4 beats, each with narration and visual_cue."
+                prompt += "\n\nYour previous response was invalid. Return 3-4 beats, each with narration and visual_cue."
             async with _reel_semaphore:
                 attempt_run = await agents.with_backoff(lambda: _run_agent(script_agent, prompt, label=f"script {short}"))
             try:
@@ -375,7 +376,7 @@ async def generate_reel(insight_id: str) -> None:
                 break
             except ValueError as exc:
                 last_error = exc
-                logger.warning("Reel script attempt %d for %s was invalid: %s", attempt + 1, insight_id, exc)
+                logger.warning("Reel script attempt %d for %s was invalid: %s", attempt + 1, topic_id, exc)
         if script_run is None or script is None:
             raise last_error or ValueError("The reel script agent returned no beats")
 
@@ -395,8 +396,8 @@ async def generate_reel(insight_id: str) -> None:
         html = None
         last_error = None
         for attempt in range(2):
-            html_agent = agents.reel_html_agent(skill, insight_id)
-            prompt = _html_prompt(insight, script.title.strip() or insight["title"], scenes)
+            html_agent = agents.reel_html_agent(skill, topic_id)
+            prompt = _html_prompt(topic, script.title.strip() or topic["title"], scenes)
             if attempt and last_error is not None:
                 prompt += f"\n\nYour previous HTML failed validation ({last_error}). Fix this and return complete raw HTML."
             async with _reel_semaphore:
@@ -408,74 +409,71 @@ async def generate_reel(insight_id: str) -> None:
                 break
             except ValueError as exc:
                 last_error = exc
-                logger.warning("Reel HTML attempt %d for %s was invalid: %s", attempt + 1, insight_id, exc)
+                logger.warning("Reel HTML attempt %d for %s was invalid: %s", attempt + 1, topic_id, exc)
         if html_run is None or html is None:
             raise last_error or ValueError("The reel agent returned invalid HTML")
 
         for scene in scenes:
             scene.pop("visual_cue", None)
-        saved_insight = {**insight, "skill": skill}
+        saved_topic = {**topic, "skill": skill}
         total_usage = _merge_usage(_usage(script_run), _usage(html_run))
         bundles.save_bundle(
-            records.get_pack(insight["pack_id"]),
-            saved_insight,
-            script.title.strip() or insight["title"],
+            records.get_library_state(),
+            records.library_stats(),
+            saved_topic,
+            script.title.strip() or topic["title"],
             scenes,
             total_usage,
             html=html,
         )
-        records.set_insight_status(insight_id, "ready")
+        records.set_topic_status(topic_id, "ready")
         publish({
             "type": "reel_ready",
-            "insight_id": insight_id,
-            "pack_id": insight["pack_id"],
-            "bundle_id": insight_id,
+            "topic_id": topic_id,
+            "bundle_id": topic_id,
             "skill": skill,
         })
     except Exception as exc:
-        logger.exception("Reel generation failed for %s", insight_id)
-        records.set_insight_status(insight_id, "failed", str(exc))
+        logger.exception("Reel generation failed for %s", topic_id)
+        records.set_topic_status(topic_id, "failed", str(exc))
         publish({
             "type": "reel_failed",
-            "insight_id": insight_id,
-            "pack_id": insight["pack_id"],
+            "topic_id": topic_id,
             "error": str(exc),
         })
     finally:
-        _refresh_pack(insight["pack_id"])
+        _refresh_library()
 
 
-def _refresh_pack(pack_id: str) -> None:
-    insights = records.list_insights(pack_id)
-    if not insights or any(insight["status"] in {"queued", "generating"} for insight in insights):
+def _refresh_library() -> None:
+    topics = records.list_topics()
+    if not topics or any(topic["status"] in {"queued", "generating"} for topic in topics):
         return
-    pack = records.get_pack(pack_id)
-    if pack is None or pack["status"] == "ready":
+    state = records.get_library_state()
+    if state["status"] == "ready":
         return
-    if any(insight["status"] == "ready" for insight in insights):
-        records.set_pack_status(pack_id, "ready")
-        publish({"type": "pack_ready", "pack_id": pack_id})
+    if any(topic["status"] == "ready" for topic in topics):
+        records.set_library_status("ready", None)
+        publish({"type": "library_ready"})
     else:
-        records.set_pack_status(pack_id, "failed", "All reels failed")
-        publish({"type": "pack_failed", "pack_id": pack_id, "error": "All reels failed"})
+        records.set_library_status("failed", "All queued reels failed")
+        publish({"type": "library_failed", "error": "All queued reels failed"})
 
 
 # --- Doubts and DMs --------------------------------------------------------
 
 async def answer_doubt(bundle_id: str, question: str) -> tuple[str, dict | None]:
     bundle = bundles.get_bundle(bundle_id)
-    pack = records.get_pack(bundle["pack_id"]) if bundle else None
-    if pack is None:
-        raise ValueError("Pack not found")
+    if bundle is None:
+        raise ValueError("Bundle not found")
     agents.require_api_key()
-    await _prepare_uploads(pack)
-    pack = records.get_pack(pack["id"])
-    agent = agents.doubt_agent(bundle_id, pack["id"])
+    await _prepare_uploads()
+    agent = agents.doubt_agent(bundle_id)
     prompt = (
-        f'Viewer question about the reel "{bundle["title"]}": {question}\n\n'
-        "Answer from the full pack above."
+        f'Viewer question about the reel "{bundle["title"]}" ({bundle.get("chapter_ref", "Library")}): {question}\n\n'
+        "Answer directly from the full uploaded library above."
     )
-    prompt, files, images = corpus.corpus_payload(pack, prompt)
+    prompt, files, images = corpus.library_payload(prompt)
     run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label=f"doubt {bundle_id[:8]}"))
     return str(run.content or "").strip(), _usage(run)
 
@@ -485,13 +483,7 @@ async def answer_dm(thread_id: str, question: str) -> dict:
     if thread is None:
         raise ValueError("Thread not found")
     agents.require_api_key()
-    for pack in records.list_packs():
-        if pack.get("status") not in {"generating", "ready"}:
-            continue
-        try:
-            await _prepare_uploads(pack)
-        except Exception as exc:
-            logger.warning("Skipping DM upload prep for pack %s: %s", pack["id"], exc)
+    await _prepare_uploads()
     history = "\n".join(
         f'{message["role"]}: {message["text"]}' for message in (thread.get("messages") or [])[-6:]
     )
@@ -508,24 +500,22 @@ async def answer_dm(thread_id: str, question: str) -> dict:
 
 # --- Housekeeping ----------------------------------------------------------
 
-def delete_pack(pack_id: str) -> None:
-    for insight in records.list_insights(pack_id):
-        bundles.delete_bundle(insight["id"])
-        records.delete_record(insight["id"])
-    records.delete_provider_files(pack_id)
-    records.delete_record(pack_id)
-    records.delete_source(pack_id)
+def delete_document(doc_id: str) -> None:
+    records.delete_document(doc_id)
+    if not records.list_documents():
+        for topic in records.list_topics():
+            bundles.delete_bundle(topic["id"])
+            records.delete_record(topic["id"])
+        records.update_library_state(title="Study Library", status="idle", error=None, curriculum_usage=None)
 
 
 def recover_stale() -> None:
-    for pack in records.list_packs():
-        insights = records.list_insights(pack["id"])
-        for insight in insights:
-            if insight["status"] == "generating":
-                records.set_insight_status(insight["id"], "failed", "Interrupted by a server restart")
-        if pack["status"] == "processing":
-            records.set_pack_status(pack["id"], "failed", "Interrupted by a server restart")
-        elif pack["status"] == "generating" and all(
-            insight["status"] in {"failed", "ready"} for insight in insights
-        ):
-            _refresh_pack(pack["id"])
+    topics = records.list_topics()
+    for topic in topics:
+        if topic["status"] in {"generating", "queued"}:
+            records.set_topic_status(topic["id"], "failed", "Interrupted by a server restart")
+    state = records.get_library_state()
+    if state["status"] == "processing":
+        records.set_library_status("failed", "Interrupted by a server restart")
+    elif state["status"] == "generating":
+        _refresh_library()

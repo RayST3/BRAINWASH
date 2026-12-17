@@ -695,6 +695,12 @@ input {
   color: var(--warn);
 }
 
+.status-pending,
+.status-idle {
+  background: rgba(255, 255, 255, 0.08);
+  color: var(--muted);
+}
+
 .context-meter {
   height: 6px;
   border-radius: 999px;

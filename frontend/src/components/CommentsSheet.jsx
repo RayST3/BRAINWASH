@@ -1,8 +1,9 @@
 import { useEffect, useRef, useState } from "react";
 import { api } from "../api";
-import { usageLabel } from "../utils";
+import { kindLabel, usageLabel } from "../utils";
 
 export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
+  const [fauxComments, setFauxComments] = useState([]);
   const [comments, setComments] = useState([]);
   const [question, setQuestion] = useState("");
   const [busy, setBusy] = useState(false);
@@ -13,7 +14,12 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
     let cancelled = false;
     api.comments(bundleId)
       .then((data) => {
-        if (!cancelled) setComments(data);
+        if (cancelled) return;
+        const faux = data.faux_comments || [];
+        const user = data.comments || [];
+        setFauxComments(faux);
+        setComments(user);
+        onCountChange?.(faux.length + user.length);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -21,7 +27,7 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
     return () => {
       cancelled = true;
     };
-  }, [bundleId]);
+  }, [bundleId, onCountChange]);
 
   useEffect(() => {
     const list = listRef.current;
@@ -37,7 +43,7 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
       const comment = await api.ask(bundleId, question.trim());
       setComments((current) => {
         const next = [...current, comment];
-        onCountChange?.(next.length);
+        onCountChange?.(fauxComments.length + next.length);
         return next;
       });
       setQuestion("");
@@ -48,27 +54,43 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
     }
   };
 
+  const totalCount = fauxComments.length + comments.length;
+
   return (
     <div className="sheet-backdrop" onClick={onClose}>
       <div className="sheet comments-sheet" onClick={(event) => event.stopPropagation()}>
         <header className="sheet-header">
-          <h2>{comments.length} doubts</h2>
+          <h2>{totalCount} comments & doubts</h2>
           <button className="icon-btn" onClick={onClose} aria-label="Close comments">x</button>
         </header>
         <div className="comments-list" ref={listRef}>
+          {fauxComments.map((comment, index) => (
+            <article className="comment" key={`faux-${index}`}>
+              <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
+                <strong style={{ fontSize: 12 }}>{comment.author}</strong>
+                <span className={`kind-badge kind-${comment.kind}`}>{kindLabel(comment.kind)}</span>
+              </div>
+              <p className="comment-a" style={{ marginTop: 0 }}>{comment.text}</p>
+              {(comment.receipts || []).map((receipt, ri) => (
+                <p key={ri} className="muted small" style={{ margin: "4px 0 0" }}>
+                  {receipt.source} · {receipt.location}: “{receipt.quote}”
+                </p>
+              ))}
+            </article>
+          ))}
           {comments.length === 0 && (
             <p className="muted">
-              Ask a doubt - Savant answers from your whole document pack, not just this reel.
+              Ask a doubt - Savant answers from your whole library, not just this reel.
             </p>
           )}
           {comments.map((comment, index) => (
-            <article className="comment" key={index}>
+            <article className="comment" key={`user-${index}`}>
               <p className="comment-q">{comment.question}</p>
               <p className="comment-a">{comment.answer}</p>
               {comment.usage && <span className="usage-pill">{usageLabel(comment.usage)}</span>}
             </article>
           ))}
-          {busy && <div className="typing">Savant is reading your pack...</div>}
+          {busy && <div className="typing">Savant is reading your library...</div>}
         </div>
         {error && <p className="error">{error}</p>}
         <form className="comment-form" onSubmit={submit}>

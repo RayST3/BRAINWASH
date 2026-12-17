@@ -31,7 +31,7 @@ export default function UploadSheet({ onClose, onDone }) {
     <div className="sheet-backdrop" onClick={onClose}>
       <form className="sheet" onClick={(event) => event.stopPropagation()} onSubmit={submit}>
         <header className="sheet-header">
-          <h2>New pack</h2>
+          <h2>Add to library</h2>
           <button type="button" className="icon-btn" onClick={onClose} aria-label="Close upload">x</button>
         </header>
 

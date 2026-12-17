@@ -19,7 +19,7 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
       .then((data) => {
         if (cancelled) return;
         setBundle(data);
-        setCommentCount((data.comments || []).length);
+        setCommentCount((data.faux_comments || []).length + (data.comments || []).length);
       })
       .catch((err) => {
         if (!cancelled) setError(err.message);
@@ -55,6 +55,8 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
     );
   }
 
+  const fauxComments = bundle.faux_comments || [];
+
   return (
     <section className="reel" data-id={item.bundle_id}>
       <ScenePlayer
@@ -65,15 +67,15 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
       />
 
       <div className="reel-top">
-        <span className={`kind-badge kind-${bundle.insight_kind}`}>{kindLabel(bundle.insight_kind)}</span>
+        <span className="kind-badge">{bundle.chapter_ref || "Topic"}</span>
         {bundle.skill && <span className="pack-chip">{titleCase(bundle.skill)}</span>}
-        <span className="pack-chip">{bundle.pack_title}</span>
+        <span className="pack-chip">{bundle.library_title}</span>
       </div>
 
       <div className="reel-title">
         <h2>{bundle.title}</h2>
         <span className="scale-line">
-          {formatCount(bundle.pack_tokens)} tokens · {bundle.pack_sources} sources · 1 pass · 0 RAG
+          {formatCount(bundle.library_tokens)} tokens · {bundle.library_sources} sources · 0 RAG
         </span>
       </div>
 
@@ -90,25 +92,30 @@ export default function ReelCard({ item, active, muted, onToggleMuted }) {
           <Icon name={muted ? "mute" : "volume"} />
           <span>{muted ? "Off" : "On"}</span>
         </button>
-        <button className="rail-btn" onClick={() => setReceiptsOpen((value) => !value)} aria-label="Receipts">
+        <button className="rail-btn" onClick={() => setReceiptsOpen((value) => !value)} aria-label="Notes & Receipts">
           <Icon name="doc" />
-          <span>{bundle.receipts?.length || 0}</span>
+          <span>{fauxComments.length}</span>
         </button>
       </aside>
 
       {receiptsOpen && (
         <div className="receipts-panel">
           <header>
-            <h3>Receipts</h3>
-            <button className="icon-btn" onClick={() => setReceiptsOpen(false)} aria-label="Close receipts">x</button>
+            <h3>Lesson Notes & Receipts</h3>
+            <button className="icon-btn" onClick={() => setReceiptsOpen(false)} aria-label="Close notes">x</button>
           </header>
-          {bundle.summary && <p className="muted" style={{ marginTop: 0 }}>{bundle.summary}</p>}
-          {(bundle.receipts || []).map((receipt, index) => (
-            <figure key={index}>
-              <figcaption>{receipt.source} · {receipt.location}</figcaption>
-              <blockquote>{receipt.quote}</blockquote>
-            </figure>
-          ))}
+          {bundle.concept_summary && <p className="muted" style={{ marginTop: 0 }}>{bundle.concept_summary}</p>}
+          {fauxComments.flatMap((comment, ci) =>
+            (comment.receipts || []).map((receipt, ri) => (
+              <figure key={`${ci}-${ri}`}>
+                <figcaption>
+                  <span className={`kind-badge kind-${comment.kind}`}>{kindLabel(comment.kind)}</span>{" "}
+                  {receipt.source} · {receipt.location}
+                </figcaption>
+                <blockquote>{receipt.quote}</blockquote>
+              </figure>
+            )),
+          )}
           {bundle.usage && <p className="usage-line">{usageLabel(bundle.usage)}</p>}
         </div>
       )}

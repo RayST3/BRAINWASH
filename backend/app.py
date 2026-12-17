@@ -6,7 +6,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from agno.os import AgentOS
-from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field
 from starlette.middleware.trustedhost import TrustedHostMiddleware
@@ -82,19 +82,20 @@ def animation_asset(filename: str):
     return FileResponse(path, headers={"Access-Control-Allow-Origin": "*", "Cache-Control": "public, max-age=86400"})
 
 
-# --- Packs -----------------------------------------------------------------
+# --- Unified Library -------------------------------------------------------
 
-@app.get("/api/packs")
-def list_packs():
-    return [{**pack, "insights": records.list_insights(pack["id"])} for pack in records.list_packs()]
+def _library_payload() -> dict:
+    return {
+        **records.get_library_state(),
+        "corpus": records.library_stats(),
+        "documents": records.list_documents(),
+        "topics": records.list_topics(),
+    }
 
 
-@app.get("/api/packs/{pack_id}")
-def get_pack(pack_id: str):
-    pack = records.get_pack(pack_id)
-    if pack is None:
-        raise HTTPException(404, "Pack not found")
-    return {**pack, "insights": records.list_insights(pack_id)}
+@app.get("/api/library")
+def get_library():
+    return _library_payload()
 
 
 def _check_upload(filename: str, size: int) -> None:
@@ -106,82 +107,81 @@ def _check_upload(filename: str, size: int) -> None:
         raise HTTPException(413, f"File must be nonempty and at most {limit // (1024 * 1024)} MiB")
 
 
-@app.post("/api/packs", status_code=201)
-async def create_pack(files: list[UploadFile] = File(...), title: str = Form(default="")):
+@app.post("/api/library", status_code=201)
+async def add_library_files(files: list[UploadFile] = File(...)):
     uploads = []
     for upload in files:
         filename = Path((upload.filename or "").replace("\\", "/")).name
         raw = await upload.read()
         _check_upload(filename, len(raw))
         uploads.append((filename, raw))
-    pack = records.create_pack(title or Path(uploads[0][0]).stem)
-    try:
-        for filename, raw in uploads:
-            records.add_source(pack["id"], filename, raw)
-    except ValueError as exc:
-        pipeline.delete_pack(pack["id"])
-        raise HTTPException(413, str(exc)) from exc
-    pipeline.schedule_pack(pack["id"])
-    return records.get_pack(pack["id"])
+    added = []
+    for filename, raw in uploads:
+        added.append(records.add_document(filename, raw))
+    pipeline.schedule_library()
+    return {"added": added, "library": _library_payload()}
 
 
 class UrlRequest(BaseModel):
     url: str = Field(min_length=1, max_length=2000)
-    title: str = Field(default="", max_length=120)
 
 
-@app.post("/api/packs/url", status_code=201)
-async def create_url_pack(payload: UrlRequest):
+@app.post("/api/library/url", status_code=201)
+async def add_library_url(payload: UrlRequest):
     url = payload.url.strip()
     if not url.startswith(("http://", "https://")):
         raise HTTPException(400, "Please provide a valid http:// or https:// URL")
-    pack = records.create_pack(payload.title or urlparse(url).hostname or "Web source")
     try:
-        await records.add_url_source(pack["id"], url)
+        doc = await records.add_url_document(url)
     except ValueError as exc:
-        pipeline.delete_pack(pack["id"])
         raise HTTPException(400, str(exc)) from exc
     except Exception as exc:
-        pipeline.delete_pack(pack["id"])
         logger.exception("URL ingestion failed")
         raise HTTPException(502, f"Could not fetch URL: {exc}") from exc
-    pipeline.schedule_pack(pack["id"])
-    return records.get_pack(pack["id"])
+    pipeline.schedule_library()
+    return {"added": [doc], "library": _library_payload()}
 
 
-@app.delete("/api/packs/{pack_id}")
-def delete_pack(pack_id: str):
-    if records.get_pack(pack_id) is None:
-        raise HTTPException(404, "Pack not found")
-    pipeline.delete_pack(pack_id)
+@app.delete("/api/library/{doc_id}")
+def remove_library_document(doc_id: str):
+    if records.get_document(doc_id) is None:
+        raise HTTPException(404, "Document not found")
+    pipeline.delete_document(doc_id)
     return {"deleted": True}
 
 
-@app.post("/api/packs/{pack_id}/regenerate")
-async def regenerate_pack(pack_id: str):
-    pack = records.get_pack(pack_id)
-    if pack is None:
-        raise HTTPException(404, "Pack not found")
-    if pack["status"] in {"processing", "generating"}:
-        raise HTTPException(409, "This pack is already working")
-    records.set_pack_status(pack_id, "processing")
-    pipeline.schedule_pack(pack_id)
+@app.post("/api/library/rebuild")
+async def rebuild_library():
+    if not records.list_documents():
+        raise HTTPException(400, "Upload at least one document first")
+    state = records.get_library_state()
+    if state["status"] == "processing":
+        raise HTTPException(409, "Library curriculum pass is already running")
+    records.set_library_status("processing", None)
+    pipeline.schedule_library()
     return {"scheduled": True}
 
 
-# --- Insights and reels ----------------------------------------------------
+@app.post("/api/library/more")
+async def generate_more_reels():
+    scheduled = pipeline.schedule_batch(pipeline.initial_batch_size())
+    return {"scheduled": scheduled}
 
-@app.post("/api/insights/{insight_id}/retry")
-async def retry_insight(insight_id: str):
-    insight = records.get_insight(insight_id)
-    if insight is None:
-        raise HTTPException(404, "Insight not found")
-    if insight["status"] == "generating":
+
+# --- Topics and reels ------------------------------------------------------
+
+@app.post("/api/topics/{topic_id}/generate")
+@app.post("/api/topics/{topic_id}/retry")
+async def generate_topic_reel(topic_id: str):
+    topic = records.get_topic(topic_id)
+    if topic is None:
+        raise HTTPException(404, "Topic not found")
+    if topic["status"] in {"generating", "queued"}:
         raise HTTPException(409, "This reel is already generating")
-    records.set_insight_status(insight_id, "queued")
-    records.set_pack_status(insight["pack_id"], "generating")
-    pipeline.schedule_insight(insight_id)
-    return {"retried": True}
+    records.set_topic_status(topic_id, "queued")
+    records.set_library_status("generating")
+    pipeline.schedule_topic(topic_id)
+    return {"scheduled": True}
 
 
 @app.get("/api/feed")
@@ -194,8 +194,8 @@ def get_bundle(bundle_id: str):
     bundle = bundles.get_bundle(bundle_id)
     if bundle is None:
         raise HTTPException(404, "Bundle not found")
-    pack = records.get_pack(bundle["pack_id"])
-    return {**bundle, "pack_title": pack["title"] if pack else bundle.get("pack_title")}
+    state = records.get_library_state()
+    return {**bundle, "library_title": state.get("title") or bundle.get("library_title")}
 
 
 @app.post("/api/bundles/{bundle_id}/like")
@@ -229,7 +229,10 @@ def list_comments(bundle_id: str):
     bundle = bundles.get_bundle(bundle_id)
     if bundle is None:
         raise HTTPException(404, "Bundle not found")
-    return bundle.get("comments") or []
+    return {
+        "faux_comments": bundle.get("faux_comments") or [],
+        "comments": bundle.get("comments") or [],
+    }
 
 
 @app.post("/api/bundles/{bundle_id}/comments")

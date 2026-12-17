@@ -1,4 +1,4 @@
-"""Reel bundle files on disk: save, read, likes, comments and feed ranking."""
+"""Reel bundle files on disk: save, read, likes, seeded faux comments, doubts, and feed ranking."""
 
 import json
 from datetime import datetime, timezone
@@ -12,34 +12,34 @@ def bundles_dir() -> Path:
     return agents.database_path().parent / "bundles"
 
 
-def bundle_path(insight_id: str) -> Path:
-    return bundles_dir() / f"{insight_id}.json"
+def bundle_path(topic_id: str) -> Path:
+    return bundles_dir() / f"{topic_id}.json"
 
 
 def save_bundle(
-    pack: dict | None,
-    insight: dict,
+    library_meta: dict,
+    library_stats: dict,
+    topic: dict,
     title: str,
     scenes: list[dict],
     usage: dict | None = None,
     html: str | None = None,
 ) -> dict:
     record = {
-        "id": insight["id"],
-        "insight_id": insight["id"],
-        "pack_id": insight["pack_id"],
-        "pack_title": pack["title"] if pack else None,
-        "pack_tokens": (
-            (pack.get("analyst_usage") or {}).get("input_tokens")
-            or (pack.get("corpus") or {}).get("tokens", 0)
-        ) if pack else 0,
-        "pack_sources": len(pack["sources"]) if pack else 0,
+        "id": topic["id"],
+        "topic_id": topic["id"],
+        "chapter_ref": topic.get("chapter_ref") or "Library",
+        "library_title": library_meta.get("title") or "Study Library",
+        "library_tokens": (
+            (library_meta.get("curriculum_usage") or {}).get("input_tokens")
+            or library_stats.get("tokens", 0)
+        ),
+        "library_sources": library_stats.get("sources", 0),
         "title": title,
-        "insight_title": insight["title"],
-        "insight_kind": insight["insight_kind"],
-        "summary": insight["summary"],
-        "receipts": insight["receipts"],
-        "skill": insight["skill"],
+        "topic_title": topic["title"],
+        "concept_summary": topic.get("concept_summary", ""),
+        "faux_comments": topic.get("faux_comments") or [],
+        "skill": topic["skill"],
         "html": html,
         "scenes": scenes,
         "usage": usage,
@@ -47,14 +47,14 @@ def save_bundle(
         "comments": [],
         "created_at": now(),
     }
-    path = bundle_path(insight["id"])
+    path = bundle_path(topic["id"])
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(record), encoding="utf-8")
     return record
 
 
-def get_bundle(insight_id: str) -> dict | None:
-    path = bundle_path(insight_id)
+def get_bundle(topic_id: str) -> dict | None:
+    path = bundle_path(topic_id)
     if not path.is_file():
         return None
     try:
@@ -63,16 +63,16 @@ def get_bundle(insight_id: str) -> dict | None:
         return None
 
 
-def delete_bundle(insight_id: str) -> None:
-    bundle_path(insight_id).unlink(missing_ok=True)
+def delete_bundle(topic_id: str) -> None:
+    bundle_path(topic_id).unlink(missing_ok=True)
 
 
 def _write_bundle(bundle: dict) -> None:
     bundle_path(bundle["id"]).write_text(json.dumps(bundle), encoding="utf-8")
 
 
-def toggle_like(insight_id: str) -> bool:
-    bundle = get_bundle(insight_id)
+def toggle_like(topic_id: str) -> bool:
+    bundle = get_bundle(topic_id)
     if bundle is None:
         return False
     bundle["liked"] = not bundle.get("liked", False)
@@ -80,8 +80,8 @@ def toggle_like(insight_id: str) -> bool:
     return bundle["liked"]
 
 
-def add_comment(insight_id: str, question: str, answer: str, usage: dict | None = None) -> dict:
-    bundle = get_bundle(insight_id)
+def add_comment(topic_id: str, question: str, answer: str, usage: dict | None = None) -> dict:
+    bundle = get_bundle(topic_id)
     if bundle is None:
         raise ValueError("Bundle not found")
     comment = {"question": question, "answer": answer, "usage": usage, "created_at": now()}
@@ -93,13 +93,13 @@ def add_comment(insight_id: str, question: str, answer: str, usage: dict | None 
 def _all_bundles() -> list[dict]:
     if not bundles_dir().is_dir():
         return []
-    bundles = []
+    items = []
     for path in bundles_dir().glob("*.json"):
         try:
-            bundles.append(json.loads(path.read_text(encoding="utf-8")))
+            items.append(json.loads(path.read_text(encoding="utf-8")))
         except (OSError, ValueError):
             continue
-    return bundles
+    return items
 
 
 def feed_items() -> list[dict]:
@@ -118,24 +118,24 @@ def feed_items() -> list[dict]:
         age_hours = max(0.0, (current - created).total_seconds() / 3600)
         likes = 1 if bundle.get("liked") else 0
         score = 5 * skill_likes.get(bundle["skill"], 0) + 2 * likes - 0.05 * age_hours
+        faux_count = len(bundle.get("faux_comments") or [])
+        user_count = len(bundle.get("comments") or [])
         items.append({
             "bundle_id": bundle["id"],
-            "insight_id": bundle["insight_id"],
-            "pack_id": bundle["pack_id"],
-            "pack_title": bundle.get("pack_title"),
-            "pack_tokens": bundle.get("pack_tokens", 0),
-            "pack_sources": bundle.get("pack_sources", 0),
+            "topic_id": bundle.get("topic_id", bundle["id"]),
+            "chapter_ref": bundle.get("chapter_ref", "Library"),
+            "library_title": bundle.get("library_title", "Study Library"),
+            "library_tokens": bundle.get("library_tokens", 0),
+            "library_sources": bundle.get("library_sources", 0),
             "title": bundle["title"],
-            "insight_title": bundle.get("insight_title"),
-            "insight_kind": bundle.get("insight_kind"),
-            "summary": bundle.get("summary"),
-            "receipt_count": len(bundle.get("receipts") or []),
-            "filename": (bundle.get("receipts") or [{}])[0].get("source"),
+            "topic_title": bundle.get("topic_title"),
+            "concept_summary": bundle.get("concept_summary"),
+            "faux_comment_count": faux_count,
+            "comment_count": faux_count + user_count,
             "skill": bundle["skill"],
             "scene_count": len(scenes),
             "duration": round(sum(float(scene.get("duration") or 0) for scene in scenes), 2),
             "likes": likes,
-            "comment_count": len(bundle.get("comments") or []),
             "usage": bundle.get("usage"),
             "score": round(score, 3),
             "created_at": bundle["created_at"],

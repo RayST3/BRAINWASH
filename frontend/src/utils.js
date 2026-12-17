@@ -20,6 +20,8 @@ export function statusLabel(status) {
       return "Generating";
     case "queued":
       return "Queued";
+    case "pending":
+      return "Pending";
     case "ready":
       return "Ready";
     case "failed":

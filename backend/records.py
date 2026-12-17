@@ -1,4 +1,4 @@
-"""Agno-session records for packs, insights and DM threads, plus source files on disk."""
+"""Agno-session records for the unified Library (documents, curriculum topics, DM threads)."""
 
 import logging
 import mimetypes
@@ -18,8 +18,10 @@ logger = logging.getLogger(__name__)
 
 APP = "savant-feed"
 USER = "local"
-PACK = "pack"
-INSIGHT = "insight"
+LIBRARY = "library"
+LIBRARY_ID = "library-state"
+DOC = "doc"
+TOPIC = "topic"
 DM = "dm"
 TEXT_EXTENSIONS = {".txt", ".md", ".csv", ".tsv", ".json", ".jsonl", ".xml"}
 IMAGE_EXTENSIONS = {".png", ".jpg", ".jpeg", ".webp"}
@@ -71,21 +73,24 @@ def _all(kind: str) -> list[dict]:
     ]
 
 
-# --- Sources ---------------------------------------------------------------
+# --- Files on disk & SubQ Files API ----------------------------------------
 
-def source_dir(pack_id: str) -> Path:
-    return agents.database_path().parent / "sources" / pack_id
+def source_dir() -> Path:
+    return agents.database_path().parent / "sources" / "library"
 
 
-def save_source(pack_id: str, filename: str, raw: bytes) -> Path:
-    directory = source_dir(pack_id)
+def save_source_file(filename: str, raw: bytes) -> Path:
+    directory = source_dir()
     directory.mkdir(parents=True, exist_ok=True)
     target = directory / filename
     target.write_bytes(raw)
     return target
 
 
-# --- SubQ Files API --------------------------------------------------------
+def get_source_path(filename: str) -> Path | None:
+    target = source_dir() / filename
+    return target if target.is_file() else None
+
 
 def _api_base() -> str:
     return os.environ.get("SUBQ_BASE_URL", "https://api.subq.ai/v1").rstrip("/")
@@ -140,33 +145,32 @@ def delete_provider_file(file_id: str) -> None:
     response.raise_for_status()
 
 
-def ensure_uploaded(pack_id: str, filename: str) -> str:
-    pack = get_pack(pack_id)
-    source = next((s for s in pack["sources"] if s["filename"] == filename), None) if pack else None
-    if source is None:
-        raise ValueError("Source not found")
-    if not source.get("file_id"):
-        path = get_source_path(pack_id, filename)
+def ensure_uploaded(doc_id: str) -> str:
+    doc = get_document(doc_id)
+    if doc is None:
+        raise ValueError("Document not found")
+    if not doc.get("file_id"):
+        path = get_source_path(doc["filename"])
         if path is None:
             raise ValueError("Source file is missing")
-        source["file_id"] = upload_provider_file(filename, path.read_bytes())
-        source["file_uploaded_at"] = now()
-        _save(pack)
-    uploaded_at = source.get("file_uploaded_at")
+        doc["file_id"] = upload_provider_file(doc["filename"], path.read_bytes())
+        doc["file_uploaded_at"] = now()
+        _save(doc)
+    uploaded_at = doc.get("file_uploaded_at")
     started = datetime.fromisoformat(uploaded_at).timestamp() if uploaded_at else 0.0
     deadline = started + float(os.environ.get("SUBQ_FILE_WAIT", "600"))
     try:
-        wait_for_provider_file(source["file_id"], deadline)
+        wait_for_provider_file(doc["file_id"], deadline)
     except ProviderFileError:
-        broken_id = source.pop("file_id", None)
-        _save(pack)
+        broken_id = doc.pop("file_id", None)
+        _save(doc)
         if broken_id:
             try:
                 delete_provider_file(broken_id)
             except Exception:
                 logger.exception("Could not delete failed Savant file %s", broken_id)
         raise
-    return source["file_id"]
+    return doc["file_id"]
 
 
 def extract_pdf_text(path: Path) -> str:
@@ -182,137 +186,115 @@ def extract_pdf_text(path: Path) -> str:
     return "\n\n".join(pages).strip()
 
 
-def convert_to_text(pack_id: str, filename: str) -> str:
-    pack = get_pack(pack_id)
-    source = next((s for s in pack["sources"] if s["filename"] == filename), None) if pack else None
-    if source is None:
-        raise ValueError("Source not found")
-    path = get_source_path(pack_id, filename)
+def convert_to_text(doc_id: str) -> str:
+    doc = get_document(doc_id)
+    if doc is None:
+        raise ValueError("Document not found")
+    path = get_source_path(doc["filename"])
     if path is None:
         raise ValueError("Source file is missing")
     text = extract_pdf_text(path)
     if not text:
-        raise RuntimeError(f"Savant could not process {filename} and no text could be extracted from it")
-    if source.get("file_id"):
+        raise RuntimeError(f"Savant could not process {doc['filename']} and no text could be extracted from it")
+    if doc.get("file_id"):
         try:
-            delete_provider_file(source["file_id"])
+            delete_provider_file(doc["file_id"])
         except Exception:
-            logger.exception("Could not delete failed Savant file %s", source["file_id"])
+            logger.exception("Could not delete failed Savant file %s", doc["file_id"])
     data = text.encode("utf-8")
     new_name = f"{path.stem}.txt"
-    save_source(pack_id, new_name, data)
+    save_source_file(new_name, data)
     path.unlink(missing_ok=True)
-    pack["sources"] = [s for s in pack["sources"] if s["filename"] != filename] + [{
+    doc.update({
         "filename": new_name,
-        "kind": "text",
+        "kind_type": "text",
         "bytes": len(data),
         "chars": len(text),
         "tokens": estimate_tokens(len(text)),
-        "added_at": now(),
-    }]
-    _save(_refresh_corpus(pack))
+        "file_id": None,
+        "file_uploaded_at": None,
+    })
+    _save(doc)
     return new_name
 
 
-def delete_provider_files(pack_id: str) -> None:
-    pack = get_pack(pack_id)
-    if pack is None:
-        return
-    for source in pack["sources"]:
-        if not source.get("file_id"):
-            continue
-        try:
-            delete_provider_file(source["file_id"])
-        except Exception:
-            logger.exception("Could not delete Savant file %s", source["file_id"])
+# --- Library state & documents ---------------------------------------------
+
+def get_library_state() -> dict:
+    state = _load(LIBRARY_ID)
+    if state and state.get("kind") == LIBRARY:
+        return state
+    return _save({
+        "app": APP,
+        "kind": LIBRARY,
+        "id": LIBRARY_ID,
+        "title": "Study Library",
+        "status": "idle",
+        "error": None,
+        "curriculum_usage": None,
+        "updated_at": now(),
+    })
 
 
-def get_source_path(pack_id: str, filename: str) -> Path | None:
-    target = source_dir(pack_id) / filename
-    return target if target.is_file() else None
+def update_library_state(**fields) -> dict:
+    state = get_library_state()
+    state.update(fields)
+    state["updated_at"] = now()
+    return _save(state)
 
 
-def delete_source(pack_id: str) -> None:
-    directory = source_dir(pack_id)
-    if directory.exists():
-        shutil.rmtree(directory, ignore_errors=True)
+def set_library_status(status: str, error: str | None = None) -> dict:
+    return update_library_state(status=status, error=error)
 
 
-# --- Packs -----------------------------------------------------------------
-
-def _refresh_corpus(pack: dict) -> dict:
-    text_chars = sum(int(source.get("chars") or 0) for source in pack["sources"])
-    pack["corpus"] = {
+def library_stats() -> dict:
+    docs = list_documents()
+    text_chars = sum(int(doc.get("chars") or 0) for doc in docs)
+    return {
         "chars": text_chars,
         "tokens": estimate_tokens(text_chars),
-        "sources": len(pack["sources"]),
-        "files": sum(1 for source in pack["sources"] if source.get("kind") == "file"),
-        "images": sum(1 for source in pack["sources"] if source.get("kind") == "image"),
-        "bytes": sum(int(source.get("bytes") or 0) for source in pack["sources"]),
+        "sources": len(docs),
+        "files": sum(1 for doc in docs if doc.get("kind_type") == "file"),
+        "images": sum(1 for doc in docs if doc.get("kind_type") == "image"),
+        "bytes": sum(int(doc.get("bytes") or 0) for doc in docs),
     }
-    return pack
 
 
-def create_pack(title: str | None = None) -> dict:
-    pack = {
-        "app": APP,
-        "kind": PACK,
-        "id": str(uuid.uuid4()),
-        "title": (title or "Untitled pack").strip()[:120],
-        "status": "processing",
-        "error": None,
-        "sources": [],
-        "created_at": now(),
-        "analyst_usage": None,
-    }
-    return _save(_refresh_corpus(pack))
+def list_documents() -> list[dict]:
+    return sorted(_all(DOC), key=lambda item: item["added_at"], reverse=True)
 
 
-def get_pack(pack_id: str) -> dict | None:
-    data = _load(pack_id)
-    return data if data and data.get("kind") == PACK else None
+def get_document(doc_id: str) -> dict | None:
+    data = _load(doc_id)
+    return data if data and data.get("kind") == DOC else None
 
 
-def list_packs() -> list[dict]:
-    return sorted(_all(PACK), key=lambda item: item["created_at"], reverse=True)
-
-
-def update_pack(pack_id: str, **fields) -> dict | None:
-    pack = get_pack(pack_id)
-    if pack is None:
-        return None
-    pack.update(fields)
-    return _save(pack)
-
-
-def set_pack_status(pack_id: str, status: str, error: str | None = None) -> None:
-    update_pack(pack_id, status=status, error=error)
-
-
-def add_source(pack_id: str, filename: str, raw: bytes) -> dict:
-    pack = get_pack(pack_id)
-    if pack is None:
-        raise ValueError("Pack not found")
-    save_source(pack_id, filename, raw)
-    previous = next((s for s in pack["sources"] if s["filename"] == filename), None)
-    if previous and previous.get("file_id"):
+def add_document(filename: str, raw: bytes, source_url: str | None = None) -> dict:
+    existing = next((doc for doc in _all(DOC) if doc["filename"] == filename), None)
+    if existing and existing.get("file_id"):
         try:
-            delete_provider_file(previous["file_id"])
+            delete_provider_file(existing["file_id"])
         except Exception:
-            logger.exception("Could not delete replaced Savant file %s", previous["file_id"])
+            logger.exception("Could not delete replaced Savant file %s", existing["file_id"])
+    save_source_file(filename, raw)
     suffix = Path(filename).suffix.lower()
-    kind = "text" if suffix in TEXT_EXTENSIONS else ("image" if suffix in IMAGE_EXTENSIONS else "file")
-    source = {
+    kind_type = "text" if suffix in TEXT_EXTENSIONS else ("image" if suffix in IMAGE_EXTENSIONS else "file")
+    text_len = len(raw.decode("utf-8", errors="replace")) if kind_type == "text" else 0
+    doc = {
+        "app": APP,
+        "kind": DOC,
+        "id": existing["id"] if existing else str(uuid.uuid4()),
         "filename": filename,
-        "kind": kind,
+        "kind_type": kind_type,
+        "source_url": source_url,
         "bytes": len(raw),
-        "chars": len(raw) if kind == "text" else 0,
-        "tokens": estimate_tokens(len(raw)) if kind == "text" else 0,
+        "chars": text_len,
+        "tokens": estimate_tokens(text_len),
+        "file_id": None,
+        "file_uploaded_at": None,
         "added_at": now(),
     }
-    pack["sources"] = [s for s in pack["sources"] if s["filename"] != filename] + [source]
-    _save(_refresh_corpus(pack))
-    return source
+    return _save(doc)
 
 
 def _url_filename(url: str) -> str:
@@ -320,75 +302,95 @@ def _url_filename(url: str) -> str:
     return f"{host}-{uuid.uuid4().hex[:8]}.md"
 
 
-async def add_url_source(pack_id: str, url: str) -> dict:
+async def add_url_document(url: str) -> dict:
     agent = agents.ingestion_agent()
     run = await agents.with_backoff(lambda: agent.arun(f"Fetch this URL and return it as Markdown.\nURL: {url}"))
     text = str(run.content or "").strip()
     if not text:
         raise ValueError("Could not fetch that URL")
-    return add_source(pack_id, _url_filename(url), text.encode("utf-8"))
+    return add_document(_url_filename(url), text.encode("utf-8"), source_url=url)
 
 
-# --- Insights --------------------------------------------------------------
+def delete_document(doc_id: str) -> None:
+    doc = get_document(doc_id)
+    if doc is None:
+        return
+    if doc.get("file_id"):
+        try:
+            delete_provider_file(doc["file_id"])
+        except Exception:
+            logger.exception("Could not delete Savant file %s", doc["file_id"])
+    path = get_source_path(doc["filename"])
+    if path is not None:
+        path.unlink(missing_ok=True)
+    _delete(doc_id)
 
-def replace_insights(pack_id: str, insights: list[dict]) -> list[dict]:
+
+def clear_library_files() -> None:
+    for doc in list_documents():
+        delete_document(doc["id"])
+    directory = source_dir()
+    if directory.exists():
+        shutil.rmtree(directory, ignore_errors=True)
+
+
+# --- Curriculum Topics -----------------------------------------------------
+
+def replace_topics(topics: list[dict], initial_batch: int = 4) -> list[dict]:
     from .bundles import delete_bundle
 
-    for old in list_insights(pack_id):
+    for old in list_topics():
         delete_bundle(old["id"])
         _delete(old["id"])
-    for idx, insight in enumerate(insights):
+    for idx, topic in enumerate(topics):
         _save({
             "app": APP,
-            "kind": INSIGHT,
+            "kind": TOPIC,
             "id": str(uuid.uuid4()),
-            "pack_id": pack_id,
             "idx": idx,
-            "insight_kind": insight["kind"],
-            "title": insight["title"],
-            "summary": insight["summary"],
-            "receipts": insight["receipts"],
+            "chapter_ref": topic["chapter_ref"],
+            "title": topic["title"],
+            "concept_summary": topic["concept_summary"],
+            "key_facts": topic["key_facts"],
+            "faux_comments": topic["faux_comments"],
             "skill": "",
-            "status": "queued",
+            "status": "queued" if idx < initial_batch else "pending",
             "error": None,
             "created_at": now(),
             "completed_at": None,
         })
-    return list_insights(pack_id)
+    return list_topics()
 
 
-def list_insights(pack_id: str) -> list[dict]:
-    return sorted(
-        (insight for insight in _all(INSIGHT) if insight["pack_id"] == pack_id),
-        key=lambda item: item["idx"],
-    )
+def list_topics() -> list[dict]:
+    return sorted(_all(TOPIC), key=lambda item: item["idx"])
 
 
-def get_insight(insight_id: str) -> dict | None:
-    data = _load(insight_id)
-    return data if data and data.get("kind") == INSIGHT else None
+def get_topic(topic_id: str) -> dict | None:
+    data = _load(topic_id)
+    return data if data and data.get("kind") == TOPIC else None
 
 
-def _update_insight(insight_id: str, **fields) -> dict | None:
-    insight = get_insight(insight_id)
-    if insight is None:
+def _update_topic(topic_id: str, **fields) -> dict | None:
+    topic = get_topic(topic_id)
+    if topic is None:
         return None
-    insight.update(fields)
-    return _save(insight)
+    topic.update(fields)
+    return _save(topic)
 
 
-def set_insight_skill(insight_id: str, skill: str) -> None:
-    _update_insight(insight_id, skill=skill)
+def set_topic_skill(topic_id: str, skill: str) -> None:
+    _update_topic(topic_id, skill=skill)
 
 
-def set_insight_status(insight_id: str, status: str, error: str | None = None) -> None:
-    insight = get_insight(insight_id)
-    if insight is None:
+def set_topic_status(topic_id: str, status: str, error: str | None = None) -> None:
+    topic = get_topic(topic_id)
+    if topic is None:
         return
     fields = {"status": status, "error": error}
     if status in {"ready", "failed"}:
         fields["completed_at"] = now()
-    _update_insight(insight_id, **fields)
+    _update_topic(topic_id, **fields)
 
 
 # --- DMs -------------------------------------------------------------------
