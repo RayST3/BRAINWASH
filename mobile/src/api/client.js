@@ -1,0 +1,213 @@
+import { File, Paths } from "expo-file-system";
+import * as Sharing from "expo-sharing";
+import { slugifyFilename } from "../utils";
+import { buildApiUrl, getApiBaseUrl } from "./config";
+import { parseSseBuffer } from "./events";
+
+async function request(path, options = {}) {
+  const response = await fetch(buildApiUrl(path), options);
+  if (!response.ok) {
+    let detail = response.statusText || `HTTP ${response.status}`;
+    try {
+      const body = await response.json();
+      detail = body?.detail || detail;
+    } catch {
+      // keep fallback detail
+    }
+    throw new Error(detail);
+  }
+  if (response.status === 204) return null;
+  return response.json();
+}
+
+const bundleCache = new Map();
+const scriptCache = new Map();
+const VENDOR_SCRIPTS = new Set(["gsap.min.js", "three.min.js", "three.module.js"]);
+
+export function clearBundleCache(bundleId) {
+  if (bundleId) bundleCache.delete(bundleId);
+  else {
+    bundleCache.clear();
+    scriptCache.clear();
+  }
+}
+
+export async function getVendorScript(filename) {
+  if (!VENDOR_SCRIPTS.has(filename)) return "";
+  if (!scriptCache.has(filename)) {
+    const promise = fetch(buildApiUrl(`/api/animation-assets/${filename}`))
+      .then((res) => (res.ok ? res.text() : ""))
+      .catch(() => "");
+    scriptCache.set(filename, promise);
+  }
+  return scriptCache.get(filename);
+}
+
+export function referencedVendorScripts(html) {
+  if (!html) return [];
+  const matches = new Set();
+  const re = /\/api\/animation-assets\/([A-Za-z0-9._-]+)/g;
+  let m;
+  while ((m = re.exec(String(html))) !== null) {
+    if (VENDOR_SCRIPTS.has(m[1])) matches.add(m[1]);
+  }
+  return Array.from(matches);
+}
+
+export function inlineAnimationScripts(html, scriptsMap = {}) {
+  if (!html) return html;
+  return String(html).replace(
+    /<script\s+[^>]*src\s*=\s*(["'])(?:https?:\/\/[^"']+)?\/api\/animation-assets\/([A-Za-z0-9._-]+)\1[^>]*>\s*<\/script>/gi,
+    (full, _quote, name) => {
+      const code = scriptsMap[name];
+      if (!code) return full;
+      const safe = code.replace(/<\/script/gi, "<\\/script");
+      return `<script>${safe}</script>`;
+    },
+  );
+}
+
+export function getBundle(bundleId) {
+  if (!bundleCache.has(bundleId)) {
+    const promise = request(`/api/bundles/${bundleId}`);
+    promise.catch(() => bundleCache.delete(bundleId));
+    bundleCache.set(bundleId, promise);
+  }
+  return bundleCache.get(bundleId);
+}
+
+export function prefetchBundle(bundleId) {
+  if (bundleId) getBundle(bundleId).catch(() => {});
+}
+
+function jsonPost(body) {
+  return {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  };
+}
+
+export function resolveAnimationAssetUrls(html, base = getApiBaseUrl()) {
+  const clean = String(base || "").trim().replace(/\/+$/, "");
+  if (!html || !clean) return html;
+  return String(html).replace(/\/api\/animation-assets\//g, `${clean}/api/animation-assets/`);
+}
+
+export function streamPostSse(path, body, { onDelta, onDone, onError } = {}) {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    let offset = 0;
+    let tail = "";
+    let settled = false;
+
+    const finish = (err, data) => {
+      if (settled) return;
+      settled = true;
+      if (err) {
+        onError?.(err);
+        reject(err);
+      } else {
+        onDone?.(data);
+        resolve(data);
+      }
+    };
+
+    const drain = () => {
+      const text = xhr.responseText || "";
+      if (text.length <= offset) return;
+      const chunk = text.slice(offset);
+      offset = text.length;
+      const parsed = parseSseBuffer(tail + chunk);
+      tail = parsed.remainder;
+      for (const evt of parsed.events) {
+        if (evt.type === "delta" && evt.delta) onDelta?.(evt.delta);
+        else if (evt.type === "done") finish(null, evt);
+        else if (evt.type === "error") finish(new Error(evt.detail || "Streaming failed"));
+      }
+    };
+
+    xhr.open("POST", buildApiUrl(path), true);
+    xhr.setRequestHeader("Content-Type", "application/json");
+    xhr.setRequestHeader("Accept", "text/event-stream");
+    xhr.onprogress = drain;
+    xhr.onreadystatechange = () => {
+      if (xhr.readyState === 3) drain();
+    };
+    xhr.onload = () => {
+      drain();
+      if (!settled) {
+        if (xhr.status >= 200 && xhr.status < 300) {
+          finish(null, {});
+        } else {
+          finish(new Error(xhr.statusText || `HTTP ${xhr.status}`));
+        }
+      }
+    };
+    xhr.onerror = () => finish(new Error("Network error while streaming"));
+    xhr.send(JSON.stringify(body));
+  });
+}
+
+export const api = {
+  feed: () => request("/api/feed"),
+  skills: () => request("/api/skills"),
+  library: () => request("/api/library"),
+  deleteDocument: (id) => request(`/api/library/${id}`, { method: "DELETE" }),
+  rebuildLibrary: () => request("/api/library/rebuild", { method: "POST" }),
+  moreReels: (skill) => request("/api/library/more", jsonPost(skill ? { skill } : {})),
+  generateTopic: (id, skill) => request(`/api/topics/${id}/generate`, jsonPost(skill ? { skill } : {})),
+  retryTopic: (id, skill) => request(`/api/topics/${id}/retry`, jsonPost(skill ? { skill } : {})),
+  likeBundle: (id) => request(`/api/bundles/${id}/like`, { method: "POST" }),
+  comments: (id) => request(`/api/bundles/${id}/comments`),
+  ask: (id, question) => request(`/api/bundles/${id}/comments`, jsonPost({ question })),
+  askStream: (id, question, handlers) =>
+    streamPostSse(`/api/bundles/${id}/comments/stream`, { question }, handlers),
+  exportUrl: (id) => buildApiUrl(`/api/bundles/${id}/export`),
+  audioUrl: (id, index) => buildApiUrl(`/api/bundles/${id}/scenes/${index}/audio`),
+  dms: () => request("/api/dms"),
+  dm: (id) => request(`/api/dms/${id}`),
+  createDm: () => request("/api/dms", jsonPost({})),
+  deleteDm: (id) => request(`/api/dms/${id}`, { method: "DELETE" }),
+  sendDm: (id, question) => request(`/api/dms/${id}/messages`, jsonPost({ question })),
+  sendDmStream: (id, question, handlers) =>
+    streamPostSse(`/api/dms/${id}/messages/stream`, { question }, handlers),
+  pushStatus: () => request("/api/push/status"),
+  registerPushToken: (token, platform, deviceName = "") =>
+    request("/api/push/register", jsonPost({ token, platform, device_name: deviceName })),
+  unregisterPushToken: (token) =>
+    request(`/api/push/register?token=${encodeURIComponent(token)}`, { method: "DELETE" }),
+  testPush: (title = "BRAINWASH", body = "Notifications active") =>
+    request("/api/push/test", jsonPost({ title, body })),
+  upload(pickedFiles) {
+    const form = new FormData();
+    for (const file of pickedFiles) {
+      form.append("files", {
+        uri: file.uri,
+        name: file.name || "document.pdf",
+        type: file.mimeType || "application/octet-stream",
+      });
+    }
+    return request("/api/library", { method: "POST", body: form });
+  },
+  uploadUrl(url) {
+    return request("/api/library/url", jsonPost({ url }));
+  },
+  async shareStandaloneHtml(bundleId, title) {
+    const filename = slugifyFilename(title);
+    const target = new File(Paths.cache, filename);
+    const downloaded = await File.downloadFileAsync(
+      buildApiUrl(`/api/bundles/${bundleId}/export`),
+      target,
+      { idempotent: true },
+    );
+    if (await Sharing.isAvailableAsync()) {
+      await Sharing.shareAsync(downloaded.uri, {
+        mimeType: "text/html",
+        dialogTitle: title || "Share BRAINWASH Reel",
+        UTI: "public.html",
+      });
+    }
+    return downloaded.uri;
+  },
+};

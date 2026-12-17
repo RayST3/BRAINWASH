@@ -7,6 +7,8 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
   const [fauxComments, setFauxComments] = useState([]);
   const [comments, setComments] = useState([]);
   const [question, setQuestion] = useState("");
+  const [pendingQuestion, setPendingQuestion] = useState("");
+  const [streamAnswer, setStreamAnswer] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const listRef = useRef(null);
@@ -33,22 +35,36 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
   useEffect(() => {
     const list = listRef.current;
     if (list) list.scrollTop = list.scrollHeight;
-  }, [comments.length, busy]);
+  }, [comments.length, streamAnswer, busy]);
 
   const submit = async (event) => {
     event.preventDefault();
-    if (!question.trim() || busy) return;
+    const trimmed = question.trim();
+    if (!trimmed || busy) return;
+    setQuestion("");
+    setPendingQuestion(trimmed);
+    setStreamAnswer("");
     setBusy(true);
     setError("");
     try {
-      const comment = await api.ask(bundleId, question.trim());
+      let accumulated = "";
+      const done = await api.askStream(bundleId, trimmed, {
+        onDelta: (delta) => {
+          accumulated += delta;
+          setStreamAnswer(accumulated);
+        },
+      });
+      const comment = done?.comment || { question: trimmed, answer: accumulated };
       setComments((current) => {
         const next = [...current, comment];
         onCountChange?.(fauxComments.length + next.length);
         return next;
       });
-      setQuestion("");
+      setPendingQuestion("");
+      setStreamAnswer("");
     } catch (err) {
+      setPendingQuestion("");
+      setStreamAnswer("");
       setError(err.message);
     } finally {
       setBusy(false);
@@ -91,14 +107,23 @@ export default function CommentsSheet({ bundleId, onClose, onCountChange }) {
               {comment.usage && <span className="usage-pill">{usageLabel(comment.usage)}</span>}
             </article>
           ))}
-          {busy && <div className="typing">Savant is reading your library...</div>}
+          {busy && (
+            <article className="comment">
+              {pendingQuestion && <p className="comment-q">{pendingQuestion}</p>}
+              {streamAnswer ? (
+                <MarkdownText text={`${streamAnswer} ▍`} className="comment-a" />
+              ) : (
+                <div className="typing">Savant is reading your library...</div>
+              )}
+            </article>
+          )}
         </div>
         {error && <p className="error">{error}</p>}
         <form className="comment-form" onSubmit={submit}>
           <input
             value={question}
             onChange={(event) => setQuestion(event.target.value)}
-            placeholder="Ask a doubt about this reel..."
+            placeholder="Ask a doubt"
             maxLength={2000}
           />
           <button type="submit" disabled={busy || !question.trim()} aria-label="Send">

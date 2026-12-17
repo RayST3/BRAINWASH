@@ -49,9 +49,9 @@ def _inline_assets(scene_html: str) -> str:
     return ASSET_PATTERN.sub(replace_url, out)
 
 
-def _scene_audio_uri(text: str) -> str | None:
+def _scene_audio_uri(text: str, voice: str | None = None) -> str | None:
     try:
-        wav = narration.synthesize(text)
+        wav = narration.synthesize(text, voice=voice)
     except Exception:
         return None
     if not wav:
@@ -64,8 +64,8 @@ def _safe_json(value) -> str:
 
 
 def export_filename(title: str) -> str:
-    slug = re.sub(r"[^a-z0-9]+", "-", (title or "savant-reel").lower()).strip("-")[:60]
-    return f"{slug or 'savant-reel'}.html"
+    slug = re.sub(r"[^a-z0-9]+", "-", (title or "brainwash-reel").lower()).strip("-")[:60]
+    return f"{slug or 'brainwash-reel'}.html"
 
 
 _FIT_STAGE_SCRIPT = (
@@ -93,16 +93,17 @@ def _inject_fit_stage(scene_html: str) -> str:
 def build_standalone_html(bundle: dict) -> str:
     scene_html = _inject_fit_stage(_inline_assets(bundle.get("html") or ""))
     scenes_payload = []
+    voice = bundle.get("voice") or None
     for scene in bundle.get("scenes") or []:
         text = str(scene.get("narration") or "")
         scenes_payload.append({
             "narration": text,
             "start": float(scene.get("start") or 0),
             "duration": max(1.0, float(scene.get("duration") or 5.0)),
-            "audio": _scene_audio_uri(text),
+            "audio": _scene_audio_uri(text, voice=voice),
         })
 
-    title = html.escape(bundle.get("title") or "Savant Reel")
+    title = html.escape(bundle.get("title") or "BRAINWASH Reel")
     chapter_ref = html.escape(bundle.get("chapter_ref") or "Library")
     skill = html.escape((bundle.get("skill") or "").replace("-", " ").title())
     library_title = html.escape(bundle.get("library_title") or "Study Library")
@@ -111,7 +112,7 @@ def build_standalone_html(bundle: dict) -> str:
     token_str = f"{tokens / 1000:.1f}k".replace(".0k", "k") if tokens >= 1000 else str(tokens)
 
     meta = {
-        "title": bundle.get("title") or "Savant Reel",
+        "title": bundle.get("title") or "BRAINWASH Reel",
         "concept_summary": bundle.get("concept_summary") or "",
         "faux_comments": bundle.get("faux_comments") or [],
         "scenes": scenes_payload,
@@ -122,7 +123,7 @@ def build_standalone_html(bundle: dict) -> str:
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover" />
-<title>{title} · Savant Reel</title>
+<title>{title} · BRAINWASH Reel</title>
 <style>
   * {{ box-sizing: border-box; }}
   html, body {{ margin: 0; height: 100%; background: #020308; color: #f5f7fb; font-family: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }}
@@ -159,7 +160,7 @@ def build_standalone_html(bundle: dict) -> str:
   <div class="bars" id="bars"></div>
   <iframe id="frame" sandbox="allow-scripts" title="{title}"></iframe>
   <div class="top"><span class="badge">{chapter_ref}</span><span class="chip">{skill} · {library_title}</span></div>
-  <div class="title"><h1>{title}</h1><p>{token_str} tokens · {sources} sources · 0 RAG · Exported Savant Reel</p></div>
+  <div class="title"><h1>{title}</h1><p>{token_str} tokens · {sources} sources · 0 RAG · Exported BRAINWASH Reel</p></div>
   <div class="paused" id="paused">▶</div>
   <p class="caption" id="caption"></p>
   <div class="rail">

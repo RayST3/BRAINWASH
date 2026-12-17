@@ -1,6 +1,7 @@
 import hashlib
 import io
 import os
+import random
 import threading
 from functools import lru_cache
 from pathlib import Path
@@ -8,6 +9,13 @@ from pathlib import Path
 import soundfile
 
 _lock = threading.Lock()
+
+FALLBACK_VOICES = (
+    "cosette", "marius", "javert", "alba", "jean", "anna", "vera", "fantine",
+    "charles", "paul", "eponine", "azelma", "george", "mary", "jane", "michael",
+    "eve", "bill_boerst", "peter_yearsley", "stuart_bell", "caro_davy",
+    "giovanni", "lola", "juergen", "rafael", "daan", "estelle",
+)
 
 
 def _cache_file(text: str, voice: str) -> Path:
@@ -23,7 +31,7 @@ def _engine():
     return TTSModel.load_model()
 
 
-@lru_cache(maxsize=8)
+@lru_cache(maxsize=32)
 def _voice_state(voice: str):
     return _engine().get_state_for_audio_prompt(voice)
 
@@ -48,8 +56,26 @@ def _synthesize_cached(text: str, voice: str) -> bytes:
     return wav
 
 
+def available_voices() -> list[str]:
+    custom = (os.environ.get("POCKET_TTS_VOICES") or "").strip()
+    if custom:
+        voices = [item.strip() for item in custom.split(",") if item.strip()]
+        if voices:
+            return voices
+    try:
+        from pocket_tts.utils.utils import _ORIGINS_OF_PREDEFINED_VOICES
+
+        return list(_ORIGINS_OF_PREDEFINED_VOICES.keys())
+    except Exception:
+        return list(FALLBACK_VOICES)
+
+
 def default_voice() -> str:
     return os.environ.get("POCKET_TTS_VOICE", "alba")
+
+
+def random_voice() -> str:
+    return random.choice(available_voices())
 
 
 def synthesize(text: str, voice: str | None = None) -> bytes:

@@ -1,7 +1,7 @@
 [project]
-name = "savant-feed"
+name = "brainwash"
 version = "0.1.0"
-description = "Context-maxed animated study reels powered by SubQ Savant"
+description = "BRAINWASH: Behavioral Reel Algorithm Injecting Notes With Artificial Social Hooks, powered by SubQ Savant"
 requires-python = ">=3.11"
 dependencies = [
     "agno[github,os,sqlite,website]>=3.3.4",

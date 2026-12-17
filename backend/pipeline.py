@@ -11,7 +11,7 @@ import uuid
 from agno.exceptions import ModelProviderError
 from agno.run.base import RunStatus
 
-from . import agents, bundles, corpus, narration, records, tools, verifier
+from . import agents, bundles, corpus, narration, notifications, records, tools, verifier
 from .schemas import CurriculumOutline, CurriculumPlan, GroundedReelScript, ReelScript
 
 logger = logging.getLogger(__name__)
@@ -64,28 +64,28 @@ def schedule_library() -> None:
     _spawn(sync_library())
 
 
-def schedule_topic(topic_id: str) -> None:
-    _spawn(generate_reel(topic_id))
+def schedule_topic(topic_id: str, skill: str | None = None) -> None:
+    _spawn(generate_reel(topic_id, skill=skill))
 
 
 def schedule_unverified_audit() -> None:
     _spawn(verify_and_retry_unverified())
 
 
-def schedule_batch(count: int = 4) -> list[str]:
+def schedule_batch(count: int = 4, skill: str | None = None) -> list[str]:
     pending = [topic for topic in records.list_topics() if topic["status"] == "pending"][:count]
     if not pending:
         return []
     records.set_library_status("generating")
     for topic in pending:
         records.set_topic_status(topic["id"], "queued")
-        _spawn(generate_reel(topic["id"]))
+        _spawn(generate_reel(topic["id"], skill=skill))
     return [topic["id"] for topic in pending]
 
 
 # --- Helpers ---------------------------------------------------------------
 
-async def _run_agent(agent, *args, label: str = "agent", on_progress=None, **kwargs):
+async def _run_agent(agent, *args, label: str = "agent", on_progress=None, on_delta=None, **kwargs):
     started = time.perf_counter()
     result = agent.arun(*args, stream=True, yield_run_output=True, **kwargs)
     if hasattr(result, "__aiter__"):
@@ -100,7 +100,10 @@ async def _run_agent(agent, *args, label: str = "agent", on_progress=None, **kwa
             async for item in result:
                 last = item
                 if type(item).__name__ == "RunContentEvent" and getattr(item, "content", None):
-                    streamed_chars += len(str(item.content))
+                    chunk = str(item.content)
+                    streamed_chars += len(chunk)
+                    if on_delta:
+                        on_delta(chunk)
                 now_t = time.perf_counter()
                 if now_t - last_log >= 10.0:
                     if streamed_chars:
@@ -136,6 +139,8 @@ async def _run_agent(agent, *args, label: str = "agent", on_progress=None, **kwa
         run = run or last
     else:
         run = await result
+        if on_delta and getattr(run, "content", None):
+            on_delta(str(run.content))
     status = getattr(run, "status", None)
     is_error_event = getattr(run, "event", None) == "RunError"
     if is_error_event or (status is not None and status != RunStatus.completed):
@@ -181,9 +186,9 @@ def _merge_usage(*usages: dict | None) -> dict | None:
     return merged or None
 
 
-async def _measure_beat_duration(text: str) -> float:
+async def _measure_beat_duration(text: str, voice: str | None = None) -> float:
     try:
-        wav = await asyncio.to_thread(narration.synthesize, text)
+        wav = await asyncio.to_thread(narration.synthesize, text, voice)
         return round(max(2.5, narration.wav_duration(wav) + 0.35), 2)
     except Exception as exc:
         logger.warning("Pocket TTS timing fallback (%s)", exc)
@@ -412,18 +417,26 @@ async def sync_library() -> None:
     })
     publish({
         "type": "curriculum_ready",
+        "topic_count": len(saved),
+        "queued_count": len(queued),
         "topics": [{"id": t["id"], "title": t["title"], "chapter_ref": t["chapter_ref"]} for t in saved],
     })
+    notifications.schedule_push(
+        "Finished reading",
+        f"{len(saved)} topics mapped — generating first {len(queued)} reels",
+        {"type": "curriculum_ready"},
+    )
     await asyncio.gather(*(generate_reel(topic["id"]) for topic in queued))
 
 
-async def generate_reel(topic_id: str) -> None:
+async def generate_reel(topic_id: str, skill: str | None = None) -> None:
     topic = records.get_topic(topic_id)
     if topic is None:
         return
     short = topic_id[:8]
-    skill = random.choice(tools.available_skills())
-    logger.info("[reel %s] Starting (%s): %s", short, skill, topic["title"])
+    skill = skill or random.choice(tools.available_skills())
+    voice = narration.random_voice()
+    logger.info("[reel %s] Starting (skill=%s, voice=%s): %s", short, skill, voice, topic["title"])
     records.set_topic_skill(topic_id, skill)
     records.set_topic_status(topic_id, "generating")
     publish({
@@ -431,6 +444,7 @@ async def generate_reel(topic_id: str) -> None:
         "topic_id": topic_id,
         "title": topic["title"],
         "skill": skill,
+        "voice": voice,
     })
     try:
         agents.require_api_key()
@@ -495,7 +509,7 @@ async def generate_reel(topic_id: str) -> None:
             "step": "audio",
             "stage": "Synthesizing Pocket TTS narration...",
         })
-        durations = await asyncio.gather(*(_measure_beat_duration(beat.narration.strip()) for beat in script.beats))
+        durations = await asyncio.gather(*(_measure_beat_duration(beat.narration.strip(), voice=voice) for beat in script.beats))
         scenes = []
         cursor = 0.0
         for beat, duration in zip(script.beats, durations):
@@ -571,7 +585,7 @@ async def generate_reel(topic_id: str) -> None:
 
         for scene in scenes:
             scene.pop("visual_cue", None)
-        saved_topic = {**topic, "skill": skill}
+        saved_topic = {**topic, "skill": skill, "voice": voice}
         script_usage = _usage(script_run)
         total_usage = _merge_usage(script_usage, _usage(html_run))
         bundles.save_bundle(
@@ -590,8 +604,15 @@ async def generate_reel(topic_id: str) -> None:
             "type": "reel_ready",
             "topic_id": topic_id,
             "bundle_id": topic_id,
+            "title": script.title.strip() or topic["title"],
             "skill": skill,
+            "voice": voice,
         })
+        notifications.schedule_push(
+            "New reel ready",
+            f"{script.title.strip() or topic['title']}",
+            {"type": "reel_ready", "bundle_id": topic_id},
+        )
         topics_now = records.list_topics()
         if any(t["status"] in {"queued", "generating"} for t in topics_now):
             ready_count = sum(1 for t in topics_now if t["status"] == "ready")
@@ -624,14 +645,25 @@ def _refresh_library() -> None:
     if any(topic["status"] == "ready" for topic in topics):
         records.set_library_status("ready", None)
         publish({"type": "library_ready"})
+        ready_total = sum(1 for topic in topics if topic["status"] == "ready")
+        notifications.schedule_push(
+            "Reels ready to watch",
+            f"{ready_total} reels ready in {state.get('title') or 'your library'}",
+            {"type": "library_ready"},
+        )
     else:
         records.set_library_status("failed", "All queued reels failed")
         publish({"type": "library_failed", "error": "All queued reels failed"})
+        notifications.schedule_push(
+            "Reel generation failed",
+            "All queued reels failed",
+            {"type": "library_failed"},
+        )
 
 
 # --- Doubts and DMs --------------------------------------------------------
 
-async def answer_doubt(bundle_id: str, question: str) -> tuple[str, dict | None]:
+async def answer_doubt(bundle_id: str, question: str, on_delta=None) -> tuple[str, dict | None]:
     bundle = bundles.get_bundle(bundle_id)
     if bundle is None:
         raise ValueError("Bundle not found")
@@ -643,27 +675,56 @@ async def answer_doubt(bundle_id: str, question: str) -> tuple[str, dict | None]
         "Answer directly from the full uploaded library above."
     )
     prompt, files, images = await asyncio.to_thread(corpus.library_payload, prompt)
-    run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label=f"doubt {bundle_id[:8]}"))
-    return str(run.content or "").strip(), _usage(run)
+    run = await agents.with_backoff(
+        lambda: _run_agent(agent, prompt, files=files, images=images, label=f"doubt {bundle_id[:8]}", on_delta=on_delta)
+    )
+    answer = str(run.content or "").strip()
+    usage = _usage(run)
+    publish({
+        "type": "comment_reply",
+        "bundle_id": bundle_id,
+        "title": bundle.get("title") or "Reel",
+        "answer": answer[:140],
+    })
+    notifications.schedule_push(
+        "Comment answered",
+        f"{bundle.get('title') or 'Reel'}: {answer[:100]}",
+        {"type": "comment_reply", "bundle_id": bundle_id},
+    )
+    return answer, usage
 
 
-async def answer_dm(thread_id: str, question: str) -> dict:
+async def answer_dm(thread_id: str, question: str, on_delta=None) -> dict:
     thread = records.get_dm(thread_id)
     if thread is None:
         raise ValueError("Thread not found")
+    prior_messages = (thread.get("messages") or [])[-6:]
+    # Persist user turn immediately so tab switches or disconnects never lose sent messages.
+    records.append_dm_message(thread_id, {"role": "user", "text": question, "created_at": records.now()})
     agents.require_api_key()
     await _prepare_uploads()
     history = "\n".join(
-        f'{message["role"]}: {message["text"]}' for message in (thread.get("messages") or [])[-6:]
+        f'{message["role"]}: {message["text"]}' for message in prior_messages
     )
     prompt = f"Recent conversation:\n{history}\n\nUser message: {question}" if history else f"User message: {question}"
     prompt, files, images = await asyncio.to_thread(corpus.library_payload, prompt)
     agent = agents.dm_agent(thread_id)
-    run = await agents.with_backoff(lambda: _run_agent(agent, prompt, files=files, images=images, label=f"dm {thread_id[:8]}"))
+    run = await agents.with_backoff(
+        lambda: _run_agent(agent, prompt, files=files, images=images, label=f"dm {thread_id[:8]}", on_delta=on_delta)
+    )
     answer = str(run.content or "").strip()
     usage = _usage(run)
-    records.append_dm_message(thread_id, {"role": "user", "text": question, "created_at": records.now()})
     records.append_dm_message(thread_id, {"role": "assistant", "text": answer, "usage": usage, "created_at": records.now()})
+    publish({
+        "type": "dm_reply",
+        "thread_id": thread_id,
+        "answer": answer[:140],
+    })
+    notifications.schedule_push(
+        "Savant replied in DMs",
+        answer[:140] if answer else "New reply in DMs",
+        {"type": "dm_reply", "thread_id": thread_id},
+    )
     return {"question": question, "answer": answer, "usage": usage, "created_at": records.now()}
 
 

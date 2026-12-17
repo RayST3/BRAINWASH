@@ -741,3 +741,259 @@ def test_feed_items_appends_new_reels_at_bottom(db):
     items = bundles.feed_items()
     assert [item["bundle_id"] for item in items] == [older_id, newer_id]
 
+
+def test_decoupled_api_root_cors_and_vendored_assets(db, monkeypatch):
+    assets = tools.animation_assets()
+    for name in ("gsap.min.js", "three.min.js", "three.module.js"):
+        assert assets[name].is_file()
+        assert assets[name].parent.name == "vendor"
+
+    monkeypatch.setenv("ALLOWED_ORIGINS", "https://web.example.com")
+    with TestClient(main.app) as client:
+        root = client.get("/")
+        assert root.status_code == 200
+        assert root.json()["service"] == "brainwash-api"
+        assert root.json()["ok"] is True
+
+        preflight = client.options(
+            "/api/library",
+            headers={
+                "Origin": "https://web.example.com",
+                "Access-Control-Request-Method": "POST",
+                "Access-Control-Request-Headers": "Content-Type",
+            },
+        )
+        assert preflight.status_code == 204
+        assert preflight.headers["access-control-allow-origin"] == "https://web.example.com"
+        assert "Content-Disposition" in preflight.headers["access-control-expose-headers"]
+
+        api_res = client.get("/api/health", headers={"Origin": "https://web.example.com"})
+        assert api_res.status_code == 200
+        assert api_res.headers["access-control-allow-origin"] == "https://web.example.com"
+
+        disallowed_preflight = client.options(
+            "/api/library",
+            headers={"Origin": "https://evil.example.com", "Access-Control-Request-Method": "POST"},
+        )
+        assert disallowed_preflight.status_code == 403
+
+
+def test_streaming_dm_and_comment_endpoints_persist_messages(db, monkeypatch):
+    seed_library()
+    topics = records.replace_topics([make_topic().model_dump()], initial_batch=1)
+    tid = topics[0]["id"]
+    records.set_topic_status(tid, "ready")
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        records.get_topic(tid),
+        "Streamed Reel",
+        [{"narration": "Test.", "start": 0.0, "duration": 3.0}],
+        html=VALID_HTML,
+    )
+
+    class StreamAgent:
+        def arun(self, *args, **kwargs):
+            async def gen():
+                yield type("RunContentEvent", (), {"content": "Hello "})()
+                yield type("RunContentEvent", (), {"content": "world!"})()
+                yield SimpleNamespace(
+                    content="Hello world!",
+                    metrics=SimpleNamespace(input_tokens=100, cache_read_tokens=80, output_tokens=12, reasoning_tokens=0),
+                )
+
+            return gen()
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    monkeypatch.setattr(agents, "doubt_agent", lambda _cid: StreamAgent())
+    monkeypatch.setattr(agents, "dm_agent", lambda _tid: StreamAgent())
+
+    with TestClient(main.app) as client:
+        dm = client.post("/api/dms", json={}).json()
+        dm_stream = client.post(f"/api/dms/{dm['id']}/messages/stream", json={"question": "Why?"})
+        assert dm_stream.status_code == 200
+        body = dm_stream.text
+        assert '"type": "delta", "delta": "Hello "' in body
+        assert '"type": "done"' in body
+        saved_dm = client.get(f"/api/dms/{dm['id']}").json()
+        assert [m["role"] for m in saved_dm["messages"]] == ["user", "assistant"]
+        assert saved_dm["messages"][0]["text"] == "Why?"
+        assert saved_dm["messages"][1]["text"] == "Hello world!"
+
+        c_stream = client.post(f"/api/bundles/{tid}/comments/stream", json={"question": "Clarify"})
+        assert c_stream.status_code == 200
+        assert '"type": "delta", "delta": "world!"' in c_stream.text
+        saved_comments = client.get(f"/api/bundles/{tid}/comments").json()["comments"]
+        assert len(saved_comments) == 1
+        assert saved_comments[0]["answer"] == "Hello world!"
+
+
+def test_random_voice_selection_persists_and_drives_audio_and_export(db, monkeypatch):
+    voices = narration.available_voices()
+    assert len(voices) == 27
+    monkeypatch.setenv("POCKET_TTS_VOICES", "cosette,marius")
+    assert narration.available_voices() == ["cosette", "marius"]
+
+    seed_library()
+    topics = records.replace_topics([make_topic().model_dump()], initial_batch=1)
+    tid = topics[0]["id"]
+
+    recorded_voices = []
+
+    def fake_synth(text, voice=None):
+        recorded_voices.append(voice)
+        return b"RIFFfake"
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    monkeypatch.setattr(narration, "synthesize", fake_synth)
+    monkeypatch.setattr(narration, "random_voice", lambda: "marius")
+
+    script_payload = GroundedReelScript(
+        title="Why 8kHz captures every voice",
+        key_facts=["Voiceband max is 4 kHz", "Nyquist rate is 8 kHz"],
+        faux_comments=[],
+        beats=[
+            Beat(narration="First beat.", visual_cue="Wave"),
+            Beat(narration="Second beat.", visual_cue="Samples"),
+            Beat(narration="Third beat.", visual_cue="Rebuild"),
+        ],
+    )
+    monkeypatch.setattr(agents, "reel_script_agent", lambda *_a, **_k: FakeAgent(script_payload))
+    monkeypatch.setattr(agents, "reel_html_agent", lambda *_a, **_k: FakeAgent(VALID_HTML))
+
+    asyncio.run(pipeline.generate_reel(tid))
+    bundle = bundles.get_bundle(tid)
+    assert bundle is not None
+    assert bundle["voice"] == "marius"
+    assert recorded_voices and all(v == "marius" for v in recorded_voices)
+
+    recorded_voices.clear()
+    with TestClient(main.app) as client:
+        audio_res = client.get(f"/api/bundles/{tid}/scenes/0/audio")
+        assert audio_res.status_code == 200
+        exp_res = client.get(f"/api/bundles/{tid}/export")
+        assert exp_res.status_code == 200
+    assert recorded_voices and all(v == "marius" for v in recorded_voices)
+
+
+def test_topic_and_batch_endpoints_accept_explicit_or_unknown_style(db, monkeypatch):
+    seed_library()
+    topics = records.replace_topics(
+        [make_topic(title="Topic A").model_dump(), make_topic(title="Topic B").model_dump()],
+        initial_batch=0,
+    )
+    t_a, t_b = topics[0]["id"], topics[1]["id"]
+    scheduled_calls = []
+
+    monkeypatch.setattr(pipeline, "schedule_topic", lambda tid, skill=None: scheduled_calls.append(("topic", tid, skill)))
+    monkeypatch.setattr(
+        pipeline,
+        "schedule_batch",
+        lambda count, skill=None: scheduled_calls.append(("batch", count, skill)) or [t_b],
+    )
+
+    with TestClient(main.app) as client:
+        bad = client.post(f"/api/topics/{t_a}/generate", json={"skill": "nonexistent-style"})
+        assert bad.status_code == 400
+
+        ok = client.post(f"/api/topics/{t_a}/generate", json={"skill": "vox"})
+        assert ok.status_code == 200
+        assert ok.json() == {"scheduled": True, "skill": "vox"}
+        assert records.get_topic(t_a)["skill"] == "vox"
+
+        batch = client.post("/api/library/more", json={"skill": "ps2"})
+        assert batch.status_code == 200
+        assert batch.json() == {"scheduled": [t_b], "skill": "ps2"}
+
+    assert scheduled_calls == [("topic", t_a, "vox"), ("batch", pipeline.initial_batch_size(), "ps2")]
+
+
+def test_push_registration_relay_and_pipeline_triggers(db, monkeypatch):
+    import httpx
+    from backend import notifications
+
+    pushed = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {
+                "data": [
+                    {"status": "ok", "id": "ticket-1"},
+                    {"status": "error", "details": {"error": "DeviceNotRegistered"}},
+                ]
+            }
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers=None, json=None):
+            pushed.append((url, json))
+            return FakeResponse()
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeAsyncClient)
+
+    with TestClient(main.app) as client:
+        bad = client.post("/api/push/register", json={"token": "not-an-expo-token"})
+        assert bad.status_code == 400
+
+        r1 = client.post(
+            "/api/push/register",
+            json={"token": "ExponentPushToken[good-token]", "platform": "android", "device_name": "Pixel"},
+        )
+        assert r1.status_code == 200
+        assert r1.json()["devices"] == 1
+
+        r2 = client.post(
+            "/api/push/register",
+            json={"token": "ExponentPushToken[stale-token]", "platform": "ios", "device_name": "iPhone"},
+        )
+        assert r2.json()["devices"] == 2
+
+        test_res = client.post("/api/push/test", json={"title": "Test", "body": "Ping"})
+        assert test_res.status_code == 200
+        assert test_res.json() == {"sent": 1, "removed": 1}
+        assert len(records.list_push_tokens()) == 1
+        assert records.list_push_tokens()[0]["token"] == "ExponentPushToken[good-token]"
+
+    # Verify pipeline events schedule notifications for curriculum_ready, reel_ready, comment_reply, dm_reply
+    triggers = []
+    monkeypatch.setattr(notifications, "schedule_push", lambda title, body, data=None: triggers.append((title, body, data)))
+
+    seed_library()
+    topics = records.replace_topics([make_topic().model_dump()], initial_batch=1)
+    tid = topics[0]["id"]
+    script_payload = GroundedReelScript(
+        title="Signal Trap",
+        key_facts=["Fact 1"],
+        faux_comments=[],
+        beats=[Beat(narration="Beat 1.", visual_cue="Wave"), Beat(narration="Beat 2.", visual_cue="Grid")],
+    )
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    monkeypatch.setattr(agents, "reel_script_agent", lambda *_a, **_k: FakeAgent(script_payload))
+    monkeypatch.setattr(agents, "reel_html_agent", lambda *_a, **_k: FakeAgent(VALID_HTML))
+    asyncio.run(pipeline.generate_reel(tid))
+    assert any(d.get("type") == "reel_ready" and d.get("bundle_id") == tid for _, _, d in triggers)
+
+    triggers.clear()
+    monkeypatch.setattr(agents, "doubt_agent", lambda _cid: FakeAgent("Answer to doubt"))
+    monkeypatch.setattr(agents, "dm_agent", lambda _tid: FakeAgent("Answer in DM"))
+    dm = records.create_dm()
+    asyncio.run(pipeline.answer_doubt(tid, "Explain"))
+    asyncio.run(pipeline.answer_dm(dm["id"], "Hello"))
+    assert [d["type"] for _, _, d in triggers] == ["comment_reply", "dm_reply"]
+
+
+
+
+
+
