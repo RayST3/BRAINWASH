@@ -128,6 +128,7 @@ export function streamPostSse(path, body, { onDelta, onDone, onError } = {}) {
     };
 
     xhr.open("POST", buildApiUrl(path), true);
+    xhr.timeout = 300_000;
     xhr.setRequestHeader("Content-Type", "application/json");
     xhr.setRequestHeader("Accept", "text/event-stream");
     xhr.onprogress = drain;
@@ -144,8 +145,78 @@ export function streamPostSse(path, body, { onDelta, onDone, onError } = {}) {
         }
       }
     };
-    xhr.onerror = () => finish(new Error("Network error while streaming"));
+    const failTransport = (message) => {
+      const err = new Error(message);
+      err.isTransportError = true;
+      err.sawStreamData = offset > 0;
+      finish(err);
+    };
+    xhr.onerror = () => failTransport("Network error while streaming");
+    xhr.ontimeout = () => failTransport("Streaming request timed out");
     xhr.send(JSON.stringify(body));
+  });
+}
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+async function recoverStreamedReply({ pollFn, extractFn, fallbackFn, maxAttempts = 40 }) {
+  for (let i = 0; i < maxAttempts; i += 1) {
+    await sleep(1500);
+    const snapshot = await pollFn().catch(() => null);
+    const result = snapshot ? extractFn(snapshot) : { found: false, pending: false };
+    if (result.found) return result.payload;
+    if (i === 1 && !result.pending) {
+      return fallbackFn();
+    }
+  }
+  throw new Error("Network error while streaming");
+}
+
+function recoverDmAfterStreamDrop(id, question, beforeCount) {
+  return recoverStreamedReply({
+    maxAttempts: 40,
+    pollFn: () => request(`/api/dms/${id}`),
+    extractFn: (thread) => {
+      const slice = (thread?.messages || []).slice(beforeCount);
+      for (let idx = slice.length - 1; idx >= 0; idx -= 1) {
+        if (slice[idx]?.role === "user" && slice[idx]?.text === question) {
+          const reply = slice[idx + 1];
+          if (reply?.role === "assistant") {
+            return {
+              found: true,
+              pending: false,
+              payload: {
+                message: {
+                  question,
+                  answer: reply.text,
+                  usage: reply.usage,
+                  created_at: reply.created_at,
+                },
+              },
+            };
+          }
+          return { found: false, pending: true };
+        }
+      }
+      return { found: false, pending: false };
+    },
+    fallbackFn: async () => ({
+      message: await request(`/api/dms/${id}/messages`, jsonPost({ question })),
+    }),
+  });
+}
+
+function recoverCommentAfterStreamDrop(id, question, beforeCount) {
+  return recoverStreamedReply({
+    maxAttempts: 20,
+    pollFn: () => request(`/api/bundles/${id}/comments`),
+    extractFn: (data) => {
+      const saved = (data?.comments || []).slice(beforeCount).find((c) => c?.question === question);
+      return saved ? { found: true, pending: false, payload: { comment: saved } } : { found: false, pending: false };
+    },
+    fallbackFn: async () => ({
+      comment: await request(`/api/bundles/${id}/comments`, jsonPost({ question })),
+    }),
   });
 }
 
@@ -189,8 +260,23 @@ export const api = {
   likeBundle: (id) => request(`/api/bundles/${id}/like`, { method: "POST" }),
   comments: (id) => request(`/api/bundles/${id}/comments`),
   ask: (id, question) => request(`/api/bundles/${id}/comments`, jsonPost({ question })),
-  askStream: (id, question, handlers) =>
-    streamPostSse(`/api/bundles/${id}/comments/stream`, { question }, handlers),
+  askStream: async (id, question, handlers) => {
+    const existing = await request(`/api/bundles/${id}/comments`).catch(() => null);
+    const beforeCount = existing?.comments?.length || 0;
+    try {
+      return await streamPostSse(`/api/bundles/${id}/comments/stream`, { question }, handlers);
+    } catch (err) {
+      if (!err?.isTransportError) throw err;
+      if (!err.sawStreamData) {
+        const comment = await request(`/api/bundles/${id}/comments`, jsonPost({ question }));
+        handlers?.onDone?.({ comment });
+        return { comment };
+      }
+      const recovered = await recoverCommentAfterStreamDrop(id, question, beforeCount);
+      handlers?.onDone?.(recovered);
+      return recovered;
+    }
+  },
   exportUrl: (id) => buildApiUrl(`/api/bundles/${id}/export`),
   audioUrl: (id, index) => buildApiUrl(`/api/bundles/${id}/scenes/${index}/audio`),
   dms: () => request("/api/dms"),
@@ -198,8 +284,24 @@ export const api = {
   createDm: () => request("/api/dms", jsonPost({})),
   deleteDm: (id) => request(`/api/dms/${id}`, { method: "DELETE" }),
   sendDm: (id, question) => request(`/api/dms/${id}/messages`, jsonPost({ question })),
-  sendDmStream: (id, question, handlers) =>
-    streamPostSse(`/api/dms/${id}/messages/stream`, { question }, handlers),
+  sendDmStream: async (id, question, handlers) => {
+    const existing = await request(`/api/dms/${id}`).catch(() => null);
+    const beforeCount = existing?.messages?.length || 0;
+    try {
+      return await streamPostSse(`/api/dms/${id}/messages/stream`, { question }, handlers);
+    } catch (err) {
+      if (!err?.isTransportError) throw err;
+      if (!err.sawStreamData) {
+        const res = await request(`/api/dms/${id}/messages`, jsonPost({ question }));
+        const payload = { message: res };
+        handlers?.onDone?.(payload);
+        return payload;
+      }
+      const recovered = await recoverDmAfterStreamDrop(id, question, beforeCount);
+      handlers?.onDone?.(recovered);
+      return recovered;
+    }
+  },
   pushStatus: () => request("/api/push/status"),
   registerPushToken: (token, platform, deviceName = "") =>
     request("/api/push/register", jsonPost({ token, platform, device_name: deviceName })),

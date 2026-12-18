@@ -65,6 +65,7 @@ export function subscribeEvents(onEvent, { getUrl = () => buildApiUrl("/api/even
     const req = new XMLHttpRequest();
     xhr = req;
     req.open("GET", getUrl(), true);
+    req.timeout = 300_000;
     req.setRequestHeader("Accept", "text/event-stream");
     req.setRequestHeader("Cache-Control", "no-cache");
 

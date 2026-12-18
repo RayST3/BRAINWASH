@@ -312,6 +312,9 @@ def list_comments(bundle_id: str):
     }
 
 
+SSE_HEADERS = {"Cache-Control": "no-cache, no-transform", "X-Accel-Buffering": "no"}
+
+
 def _stream_answer_sse(worker_factory):
     """Run an async QA task decoupled from HTTP disconnect and stream SSE token events."""
     queue: asyncio.Queue[dict | None] = asyncio.Queue()
@@ -332,7 +335,7 @@ def _stream_answer_sse(worker_factory):
     async def event_gen():
         while True:
             try:
-                event = await asyncio.wait_for(queue.get(), timeout=15)
+                event = await asyncio.wait_for(queue.get(), timeout=4)
             except asyncio.TimeoutError:
                 yield ": keepalive\n\n"
                 continue
@@ -343,7 +346,7 @@ def _stream_answer_sse(worker_factory):
     return StreamingResponse(
         event_gen(),
         media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers=SSE_HEADERS,
     )
 
 
@@ -442,7 +445,7 @@ async def events(request: Request):
                 if await request.is_disconnected():
                     break
                 try:
-                    event = await asyncio.wait_for(queue.get(), timeout=15)
+                    event = await asyncio.wait_for(queue.get(), timeout=4)
                 except asyncio.TimeoutError:
                     yield ": keepalive\n\n"
                     continue
@@ -454,7 +457,7 @@ async def events(request: Request):
 
     return StreamingResponse(
         stream(), media_type="text/event-stream",
-        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
+        headers=SSE_HEADERS,
     )
 
 

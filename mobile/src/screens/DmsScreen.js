@@ -7,6 +7,8 @@ import DmChatScreen from "./DmChatScreen";
 
 export default function DmsScreen({
   kbScreenY = 0,
+  tabFocused = false,
+  serverEpoch = 0,
   requestedThreadId = "",
   onRequestedHandled,
   onActiveThreadChange,
@@ -34,7 +36,11 @@ export default function DmsScreen({
 
   useEffect(() => {
     load();
-  }, []);
+  }, [serverEpoch]);
+
+  useEffect(() => {
+    if (tabFocused) load();
+  }, [tabFocused]);
 
   const newChat = async () => {
     setError("");

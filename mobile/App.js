@@ -285,6 +285,8 @@ export default function App() {
           >
             <DmsScreen
               kbScreenY={kbScreenY}
+              tabFocused={tab === "dms"}
+              serverEpoch={serverEpoch}
               requestedThreadId={requestedDmId}
               onRequestedHandled={() => setRequestedDmId("")}
               onActiveThreadChange={setActiveDmId}

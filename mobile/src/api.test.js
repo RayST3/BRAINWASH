@@ -143,4 +143,45 @@ describe("mobile pure helpers", () => {
       await resetApiBaseUrl();
     }
   });
+
+  it("falls back to non-streaming DM POST when XHR SSE fails before receiving stream data", async () => {
+    setApiBaseUrlInMemory("http://192.168.1.42:8000");
+    const origXHR = globalThis.XMLHttpRequest;
+    const origFetch = globalThis.fetch;
+    let capturedTimeout = 0;
+
+    class DropXHR {
+      open() {}
+      setRequestHeader() {}
+      send() {
+        capturedTimeout = this.timeout;
+        this.onerror();
+      }
+    }
+    globalThis.XMLHttpRequest = DropXHR;
+    globalThis.fetch = async (url, opts) => {
+      if (url.endsWith("/api/dms/dm1") && (!opts?.method || opts.method === "GET")) {
+        return { ok: true, status: 200, json: async () => ({ id: "dm1", messages: [] }) };
+      }
+      if (url.endsWith("/api/dms/dm1/messages") && opts?.method === "POST") {
+        return {
+          ok: true,
+          status: 200,
+          json: async () => ({ question: "Explain", answer: "Fallback answer", usage: null }),
+        };
+      }
+      throw new Error(`Unexpected fetch ${url}`);
+    };
+    try {
+      const res = await api.sendDmStream("dm1", "Explain");
+      expect(capturedTimeout).toBe(300_000);
+      expect(res).toEqual({
+        message: { question: "Explain", answer: "Fallback answer", usage: null },
+      });
+    } finally {
+      globalThis.XMLHttpRequest = origXHR;
+      globalThis.fetch = origFetch;
+      await resetApiBaseUrl();
+    }
+  });
 });
