@@ -1,9 +1,10 @@
-"""Agno agents: SubQ Savant for whole-library reasoning/scripting, Gemini + Groq for HTML reels."""
+"""Agno agents: SubQ Savant for whole-library curriculum/Q&A, DeepSeek (V4.1 Flash) for reel scripts & HTML."""
 
 import asyncio
 import logging
 import os
 import random
+import re
 from functools import lru_cache
 from pathlib import Path
 
@@ -11,19 +12,17 @@ from agno.agent import Agent
 from agno.db.sqlite import SqliteDb
 from agno.exceptions import ModelProviderError, ModelRateLimitError, RetryableModelProviderError
 from agno.media import File
-from agno.models.google import Gemini
-from agno.models.groq import Groq
+from agno.models.deepseek import DeepSeek
 from agno.models.openai import OpenResponses
 
 from . import tools
-from .schemas import CurriculumOutline, GroundedReelScript
+from .schemas import CurriculumPlan, GroundedReelScript, ReelScript
 
 logger = logging.getLogger(__name__)
 
 MODEL_ID = os.environ.get("SUBQ_MODEL", "subq-savant-1.4")
-REEL_HTML_PRIMARY_MODEL = "gemini-4-hydrogen"
-REEL_HTML_FALLBACK_1 = "gemini-3.8-flash"
-REEL_HTML_FALLBACK_2 = "qwen/qwen3.8-27b"
+REEL_HTML_PRIMARY_MODEL = "deepseek-flash"
+REEL_HTML_FALLBACK_MODEL = "deepseek-v4-pro"
 
 
 class SavantResponses(OpenResponses):
@@ -37,13 +36,22 @@ class SavantResponses(OpenResponses):
 
 
 CURRICULUM_INSTRUCTIONS = """You read the user's ENTIRE study library (every textbook, lecture deck, notes, and URL) in this single request.
-Build a fast, ordered CurriculumOutline of 12 to 30 bite-sized teaching reel topics spanning ALL chapters and sources in the library.
-Rules for topics:
-- Every topic MUST genuinely teach a core concept, mechanism, equation, protocol, or mental model—never write dry meta-trivia like "X is mentioned in Chapter 10 and Chapter 23".
+Build an ordered CurriculumPlan of 12 to 24 concrete, engaging teaching reel topics spanning ALL chapters and sources in the library.
+For every topic:
+- Genuinely teach a core concept, mechanism, equation, protocol, or mental model—never write dry meta-trivia like "X is mentioned in Chapter 10 and Chapter 23".
 - Order topics logically (foundational concepts first, then deeper topics across every major chapter/section).
-- Keep each `concept_summary` to 1-2 crisp sentences. Do NOT emit key facts, quotes, or faux comments in this outline pass—each reel extracts those directly from the full cached library when scripted."""
+- Extract 3 to 5 crisp `key_facts` (concrete facts, formulas, mechanisms, or examples from the library) so reel scripts and visuals need no second pass over the books.
+- Extract 1 to 2 cross-library `faux_comments` (`contradiction`, `recurrence`, `gap`, or `connection`) written like smart classmates/TAs (`@handle`), each backed by 1–2 verbatim `receipts` (`source`, `location`, `quote`) copied directly from the library."""
 
-REEL_SCRIPT_INSTRUCTIONS = """You turn ONE study topic into an addictive, entertaining 3-to-4 beat social-media teaching reel grounded directly in the user's ENTIRE uploaded library (attached with every request under a shared prompt cache).
+REEL_SCRIPT_INSTRUCTIONS = """You turn ONE study topic and its extracted library key facts into an addictive, entertaining 3-to-4 beat social-media teaching reel.
+Return valid json matching ReelScript (`title` string + `beats` array of `{narration, visual_cue}`, 3–4 beats):
+- Beat 1 (Hook): Open with a scroll-stopping question, paradox, or vivid everyday analogy/metaphor ("Imagine...", "Here's why...", "Wait—how can..."). Never open with "In Chapter X...".
+- Beats 2–3 (Metaphor + Real Mechanism): Connect the analogy directly to how the real mechanism, formula, or rule works using the provided `key_facts`.
+- Beat 4 (Payoff): A crisp, memorable "aha" takeaway that sticks on exam day.
+Keep each beat's narration natural, punchy, and spoken (~12–24 words) because Pocket TTS reads it aloud and the player displays it as captions.
+Make every `visual_cue` dynamic, concrete, and tailored to the selected visual style named in the prompt."""
+
+GROUNDED_SCRIPT_INSTRUCTIONS = """You turn ONE study topic into an addictive, entertaining 3-to-4 beat social-media teaching reel grounded directly in the user's ENTIRE uploaded library (attached with every request under a shared prompt cache).
 Return a GroundedReelScript:
 1. `key_facts`: 3 to 5 concrete facts, formulas, mechanisms, or examples directly from the library so the reel teaches accurately.
 2. `faux_comments`: 1 to 2 comments written like smart classmates/TAs (`@handle`) spotting a genuine `contradiction`, `recurrence`, `gap`, or `connection` across chapters, slides, or sources, each backed by 1–2 verbatim `receipts` (`source`, `location`, `quote`) copied directly from the library.
@@ -101,7 +109,21 @@ def database() -> SqliteDb:
 
 
 def debug_enabled() -> bool:
-    return os.environ.get("SAVANT_DEBUG", "").strip().lower() in {"1", "true", "yes", "on"}
+    raw = os.environ.get("SAVANT_DEBUG")
+    if raw is None or not raw.strip():
+        return True
+    return raw.strip().lower() in {"1", "true", "yes", "on", "2"}
+
+
+def debug_level() -> int:
+    raw = (os.environ.get("SAVANT_DEBUG_LEVEL") or "").strip()
+    if raw.isdigit() and int(raw) in {1, 2}:
+        return int(raw)
+    return 2
+
+
+def _debug_kwargs() -> dict:
+    return {"debug_mode": debug_enabled(), "debug_level": debug_level()}
 
 
 def require_api_key() -> None:
@@ -127,40 +149,6 @@ def savant_model(
     )
 
 
-def _google_api_key() -> str | None:
-    return (os.environ.get("GOOGLE_API_KEY") or os.environ.get("GEMINI_API_KEY") or "").strip() or None
-
-
-def _groq_api_key() -> str | None:
-    return (os.environ.get("GROQ_API_KEY") or "").strip() or None
-
-
-def reel_html_models() -> tuple:
-    """Build primary Gemini 4 Hydrogen model and fallbacks (Gemini 3.8 Flash -> Groq Qwen 3.8 27B)."""
-    primary_id = os.environ.get("REEL_HTML_PRIMARY_MODEL", REEL_HTML_PRIMARY_MODEL)
-    fallback_1_id = os.environ.get("REEL_HTML_FALLBACK_1", REEL_HTML_FALLBACK_1)
-    fallback_2_id = os.environ.get("REEL_HTML_FALLBACK_2", REEL_HTML_FALLBACK_2)
-    google_key = _google_api_key()
-    groq_key = _groq_api_key()
-    prefer_groq = os.environ.get("REEL_HTML_PROVIDER", "").strip().lower() == "groq"
-    candidates = []
-    if groq_key and prefer_groq:
-        candidates.append(Groq(id=fallback_2_id, api_key=groq_key, timeout=180))
-    if google_key:
-        thinking = (os.environ.get("GEMINI_THINKING_LEVEL", "low") or "").strip() or None
-        candidates.append(Gemini(id=primary_id, api_key=google_key, timeout=180, thinking_level=thinking))
-        candidates.append(Gemini(id=fallback_1_id, api_key=google_key, timeout=180, thinking_level=thinking))
-    if groq_key and not prefer_groq:
-        candidates.append(Groq(id=fallback_2_id, api_key=groq_key, timeout=180))
-    if not candidates:
-        logger.warning(
-            "Neither GOOGLE_API_KEY/GEMINI_API_KEY nor GROQ_API_KEY is set; falling back to %s for HTML reel generation",
-            os.environ.get("SUBQ_MODEL", MODEL_ID),
-        )
-        return savant_model("low"), []
-    return candidates[0], candidates[1:]
-
-
 TRANSIENT_MARKERS = (
     "rate_limit", "resource_exhausted", "model_rejected_request", "connection",
     "timeout", "timed out", "deadline_exceeded", "deadline expired",
@@ -168,6 +156,56 @@ TRANSIENT_MARKERS = (
     "unavailable", "server error", "bad gateway", "service unavailable",
     "429", "500", "502", "503", "504",
 )
+
+
+def _deepseek_api_key() -> str | None:
+    return (os.environ.get("DEEPSEEK_API_KEY") or "").strip() or None
+
+
+def _deepseek_thinking_flag() -> bool | None:
+    raw = os.environ.get("DEEPSEEK_THINKING", "").strip().lower()
+    if raw in {"1", "true", "yes", "on"}:
+        return True
+    if raw in {"0", "false", "no", "off"}:
+        return False
+    return None
+
+
+def _deepseek_model(model_id: str, api_key: str, use_thinking: bool | None) -> DeepSeek:
+    return DeepSeek(id=model_id, api_key=api_key, timeout=180, use_thinking=use_thinking)
+
+
+def reel_html_models(use_thinking: bool | None = None) -> tuple:
+    """Build primary DeepSeek V4.1 Flash model with DeepSeek V4 Pro and Savant fallbacks."""
+    savant_fallback = savant_model(os.environ.get("SUBQ_HTML_EFFORT", "low"))
+    deepseek_key = _deepseek_api_key()
+    if not deepseek_key:
+        logger.warning(
+            "DEEPSEEK_API_KEY is not set; using %s for HTML/script reel generation",
+            os.environ.get("SUBQ_MODEL", MODEL_ID),
+        )
+        return savant_fallback, []
+    primary_id = os.environ.get("REEL_HTML_PRIMARY_MODEL", REEL_HTML_PRIMARY_MODEL)
+    fallback_id = os.environ.get("REEL_HTML_FALLBACK_1", REEL_HTML_FALLBACK_MODEL)
+    thinking = _deepseek_thinking_flag() if use_thinking is None else use_thinking
+    return (
+        _deepseek_model(primary_id, deepseek_key, thinking),
+        [_deepseek_model(fallback_id, deepseek_key, thinking), savant_fallback],
+    )
+
+
+def _retry_hint_seconds(exc: Exception) -> float | None:
+    text = str(exc)
+    if "generaterequestsperday" in text.lower() or "perday" in text.lower():
+        return float("inf")
+    m = re.search(r"retryDelay[\"']?\s*:\s*[\"'](\d+(?:\.\d+)?)s", text, re.IGNORECASE)
+    if not m:
+        m = re.search(r"retry in (\d+(?:\.\d+)?)s", text, re.IGNORECASE)
+    if m:
+        return float(m.group(1))
+    if re.search(r"retry in \d+h", text, re.IGNORECASE):
+        return float("inf")
+    return None
 
 
 def is_transient(exc: Exception) -> bool:
@@ -186,9 +224,12 @@ async def with_backoff(call, attempts: int = 5, base: float = 2.0, cap: float = 
         try:
             return await call()
         except Exception as exc:
-            if not is_transient(exc) or attempt == attempts - 1:
+            hint = _retry_hint_seconds(exc)
+            if (hint is not None and hint > 120.0) or not is_transient(exc) or attempt == attempts - 1:
                 raise
             delay = min(cap, base * (2 ** attempt)) * (0.5 + random.random())
+            if hint is not None:
+                delay = min(cap, max(delay, hint + 1.0))
             logger.warning("Request failed transiently (%s); retrying in %.1fs", exc, delay)
             await asyncio.sleep(delay)
 
@@ -208,9 +249,9 @@ def ingestion_agent() -> Agent:
         name="ingestion",
         model=savant_model(),
         db=database(),
-        debug_mode=debug_enabled(),
         tools=_ingestion_tools(),
         instructions=[INGESTION_INSTRUCTIONS],
+        **_debug_kwargs(),
     )
 
 
@@ -219,26 +260,45 @@ def curriculum_agent(run_key: str = "library") -> Agent:
         name="curriculum",
         model=savant_model(os.environ.get("SUBQ_ANALYST_EFFORT", "low"), prompt_cache_key="library"),
         db=database(),
-        debug_mode=debug_enabled(),
         session_id=f"curriculum-{run_key}",
-        output_schema=CurriculumOutline,
+        output_schema=CurriculumPlan,
         instructions=[CURRICULUM_INSTRUCTIONS],
         use_json_mode=False,
+        **_debug_kwargs(),
     )
 
 
 def reel_script_agent(skill: str, topic_id: str) -> Agent:
+    """Fast reel script agent driven by Savant-extracted topic facts without re-sending the full books."""
+    if skill not in tools.available_skills():
+        raise ValueError(f"Unknown animation skill: {skill}")
+    primary_model, fallbacks = reel_html_models(use_thinking=False)
+    return Agent(
+        name="reel-script",
+        model=primary_model,
+        fallback_models=fallbacks or None,
+        db=database(),
+        session_id=f"reel-script-{topic_id}",
+        output_schema=ReelScript,
+        instructions=[REEL_SCRIPT_INSTRUCTIONS],
+        use_json_mode=isinstance(primary_model, DeepSeek),
+        **_debug_kwargs(),
+    )
+
+
+def grounded_reel_script_agent(skill: str, topic_id: str) -> Agent:
+    """Fallback Savant script agent for unseeded topics missing key_facts."""
     if skill not in tools.available_skills():
         raise ValueError(f"Unknown animation skill: {skill}")
     return Agent(
         name="reel-script",
         model=savant_model("low", prompt_cache_key="library"),
         db=database(),
-        debug_mode=debug_enabled(),
         session_id=f"reel-script-{topic_id}",
         output_schema=GroundedReelScript,
-        instructions=[REEL_SCRIPT_INSTRUCTIONS],
+        instructions=[GROUNDED_SCRIPT_INSTRUCTIONS],
         use_json_mode=False,
+        **_debug_kwargs(),
     )
 
 
@@ -253,7 +313,6 @@ def reel_html_agent(skill: str, topic_id: str) -> Agent:
         model=primary_model,
         fallback_models=fallbacks or None,
         db=database(),
-        debug_mode=debug_enabled(),
         session_id=f"reel-html-{topic_id}",
         instructions=[
             REEL_HTML_INSTRUCTIONS,
@@ -262,6 +321,7 @@ def reel_html_agent(skill: str, topic_id: str) -> Agent:
             f"Available skill styles: {all_skills}. Randomly selected style for this reel: {skill}.",
             f"Style direction ({skill}): {tools.skill_brief(skill)}",
         ],
+        **_debug_kwargs(),
     )
 
 
@@ -270,9 +330,9 @@ def doubt_agent(conversation_id: str) -> Agent:
         name="doubt",
         model=savant_model("low", prompt_cache_key="library"),
         db=database(),
-        debug_mode=debug_enabled(),
         session_id=f"doubt-{conversation_id}",
         instructions=[DOUBT_INSTRUCTIONS],
+        **_debug_kwargs(),
     )
 
 
@@ -281,9 +341,9 @@ def dm_agent(thread_id: str) -> Agent:
         name="dm",
         model=savant_model("low", prompt_cache_key="library"),
         db=database(),
-        debug_mode=debug_enabled(),
         session_id=f"dm-{thread_id}",
         instructions=[DM_INSTRUCTIONS],
+        **_debug_kwargs(),
     )
 
 

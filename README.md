@@ -14,8 +14,8 @@ Any app that slices a PDF into chapters and summarizes one chapter at a time onl
 
 ## How BRAINWASH Works
 
-- **Whole-Library Curriculum & Script Grounding (`subq-savant-1.4`):** Reads your entire Library in memory to map 12–30 teachable topics across all sources, then grounds 3–4 beat story scripts (analogies, hooks, aha payoffs) and seeded `faux_comments` with verbatim receipts.
-- **Unpredictable Visual Styles + User Choice (`backend/skills/`):** Each reel randomly picks one of 15 visual styles (`anthropic`, `breakdown`, `dan-koe`, `graph`, `kurzgesagt`, `low-poly`, `map-route`, `minecraft`, `minimalistic-graphics`, `ps2`, `roblox`, `sims`, `stick-figure`, `vox`, `zach-d-films`) rendered as bespoke HTML/GSAP/Three.js/Canvas animations via `gemini-4-hydrogen` (fallbacks: `gemini-3.8-flash`, `qwen/qwen3.8-27b`, or `subq-savant-1.4`)—or choose a specific style directly from the Library.
+- **Whole-Library Curriculum & Receipts (`subq-savant-1.4`):** Reads your entire Library in memory **once** on upload (`CurriculumPlan`) to map 12–24 teachable topics across all sources, extract concrete `key_facts`, and seed cross-library `faux_comments` with verbatim receipts—and handles all comment doubts and DMs against the full cached syllabus.
+- **Unpredictable Visual Styles + User Choice (`backend/skills/`):** Each reel randomly picks one of 15 visual styles (`anthropic`, `breakdown`, `dan-koe`, `graph`, `kurzgesagt`, `low-poly`, `map-route`, `minecraft`, `minimalistic-graphics`, `ps2`, `roblox`, `sims`, `stick-figure`, `vox`, `zach-d-films`), scripts 3–4 punchy beats from Savant's extracted facts without re-sending the books, and renders bespoke HTML/GSAP/Three.js/Canvas animations in parallel via DeepSeek (`deepseek-flash` / `DeepSeek-V4.1-Flash-1214`, fallbacks: `deepseek-v4-pro`, `subq-savant-1.4`).
 - **Per-Beat Chromium Visual Verification:** Every beat is seek-rendered in headless Chromium before publishing to catch blank frames, overflow, or static animations automatically.
 - **27 Kyutai Pocket TTS Voices:** Each reel randomly pairs a voice from Kyutai Pocket TTS's 27 built-in voices (or pin/filter via `POCKET_TTS_VOICE` / `POCKET_TTS_VOICES`) synced directly to beat durations.
 - **Expo Go Phone App + Standalone Web App:** Pure `#000000` AMOLED UI with Metropolis typography, streaming SSE doubts & persistent DMs, 1-click offline `.html` reel sharing, and live notifications when Savant finishes reading, generates new reels, answers comments, or replies in DMs.
@@ -38,8 +38,7 @@ uv sync --group dev
 
 Configure `.env` (see [.env.example](.env.example)):
 - `SUBQ_API_KEY` (required — powers `subq-savant-1.4` whole-library reading, scripts, doubts, and DMs)
-- `GOOGLE_API_KEY` or `GEMINI_API_KEY` (recommended — powers `gemini-4-hydrogen` and `gemini-3.8-flash` for HTML reel generation)
-- `GROQ_API_KEY` (optional fallback — powers `qwen/qwen3.8-27b`)
+- `DEEPSEEK_API_KEY` (recommended — powers `deepseek-flash` (`DeepSeek-V4.1-Flash-1214`) and `deepseek-v4-pro` for reel script + HTML animation generation)
 - `GITHUB_ACCESS_TOKEN` (optional — enables GitHub repository inspection)
 - `POCKET_TTS_VOICE` / `POCKET_TTS_VOICES` (optional — pin or restrict random Kyutai Pocket TTS voices)
 

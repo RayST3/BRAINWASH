@@ -17,14 +17,15 @@ from .schemas import CurriculumOutline, CurriculumPlan, GroundedReelScript, Reel
 logger = logging.getLogger(__name__)
 
 CURRICULUM_TASK = (
-    "Read the entire library above and return a concise, ordered topic roadmap of 12 to 30 concrete, engaging "
-    "teaching reel topics spanning all chapters and sources (chapter_ref, title, concept_summary only), "
-    "plus a natural subject-based library_title."
+    "Read the entire library above once and build a complete CurriculumPlan of 12 to 24 concrete teaching reel topics "
+    "spanning all chapters and sources (each with chapter_ref, title, concept_summary, 3-5 extracted key_facts, "
+    "and 1-2 cross-library faux_comments with verbatim receipts), plus a natural subject-based library_title."
 )
 PDF_DIRECT_UPLOAD_BYTES = 4 * 1024 * 1024
 
 _reel_semaphore = asyncio.Semaphore(4)
-_html_semaphore = asyncio.Semaphore(4)
+_html_semaphore = asyncio.Semaphore(max(1, int(os.environ.get("REEL_HTML_CONCURRENCY", "4"))))
+_last_html_request_at: float = 0.0
 _tasks: set[asyncio.Task] = set()
 _library_task: asyncio.Task | None = None
 _topic_tasks: dict[str, asyncio.Task] = {}
@@ -35,6 +36,17 @@ _subscribers: set[asyncio.Queue] = set()
 
 def initial_batch_size() -> int:
     return max(1, int(os.environ.get("INITIAL_REEL_BATCH", "4")))
+
+
+async def _pace_html_request() -> None:
+    """Optional pacing interval between HTML model calls when REEL_HTML_MIN_INTERVAL_S > 0."""
+    global _last_html_request_at
+    interval = float(os.environ.get("REEL_HTML_MIN_INTERVAL_S", "0"))
+    if interval > 0 and _last_html_request_at > 0:
+        remaining = interval - (time.monotonic() - _last_html_request_at)
+        if remaining > 0:
+            await asyncio.sleep(remaining)
+    _last_html_request_at = time.monotonic()
 
 
 # --- Live events -----------------------------------------------------------
@@ -330,6 +342,18 @@ def _validate_html(raw: str) -> str:
     return html
 
 
+def _seeded_script_prompt(topic: dict, skill: str) -> str:
+    facts = "\n".join(f"- {fact}" for fact in (topic.get("key_facts") or []))
+    return (
+        f"Chapter / Source: {topic.get('chapter_ref', 'Library')}\n"
+        f"Topic: {topic['title']}\n"
+        f"Core concept & intuition: {topic['concept_summary']}\n\n"
+        f"Extracted library key facts (use accurately):\n{facts}\n\n"
+        f"Selected animation skill: {skill}.\n"
+        "Turn this into an entertaining 3-to-4 beat ReelScript (title + beats with narration and visual_cue)."
+    )
+
+
 def _script_prompt(topic: dict, skill: str) -> str:
     facts = "\n".join(f"- {fact}" for fact in (topic.get("key_facts") or []))
     facts_block = f"\nSeeded facts to incorporate if helpful:\n{facts}\n" if facts else ""
@@ -580,34 +604,45 @@ async def generate_reel(
     })
     try:
         agents.require_api_key()
-        base_prompt, files, images = await asyncio.to_thread(corpus.library_payload, _script_prompt(topic, skill))
+        seeded_facts = [fact.strip() for fact in (topic.get("key_facts") or []) if fact and fact.strip()]
+        if seeded_facts:
+            base_prompt = _seeded_script_prompt(topic, skill)
+            files, images = [], []
+            script_agent_factory = agents.reel_script_agent
+        else:
+            base_prompt, files, images = await asyncio.to_thread(corpus.library_payload, _script_prompt(topic, skill))
+            script_agent_factory = agents.grounded_reel_script_agent
         script_run = None
         script = None
         last_error: Exception | None = None
         for attempt in range(2):
-            script_agent = agents.reel_script_agent(skill, topic_id)
+            script_agent = script_agent_factory(skill, topic_id)
             prompt = base_prompt
             if attempt:
-                prompt += "\n\nYour previous response was invalid. Return 3-4 beats (each with narration and visual_cue) and concrete key_facts."
+                prompt += "\n\nYour previous response was invalid. Return 3-4 beats (each with narration and visual_cue)."
             async with _reel_semaphore:
                 publish({
                     "type": "reel_progress",
                     "topic_id": topic_id,
                     "step": "script",
-                    "stage": "Scripting & extracting receipts...",
+                    "stage": "Scripting hook & beats..." if seeded_facts else "Scripting & extracting receipts...",
                 })
                 attempt_run = await agents.with_backoff(
                     lambda: _run_agent(
                         script_agent,
                         prompt,
-                        files=files,
-                        images=images,
+                        files=files or None,
+                        images=images or None,
                         label=f"script {short}",
                         on_progress=lambda chars, sec: publish({
                             "type": "reel_progress",
                             "topic_id": topic_id,
                             "step": "script",
-                            "stage": f"Scripting ({chars:,} chars, {sec:.0f}s)..." if chars else f"Reading cached book ({sec:.0f}s)...",
+                            "stage": (
+                                f"Scripting ({chars:,} chars, {sec:.0f}s)..."
+                                if chars
+                                else (f"Writing script ({sec:.0f}s)..." if seeded_facts else f"Reading cached book ({sec:.0f}s)...")
+                            ),
                         }),
                     )
                 )
@@ -674,6 +709,7 @@ async def generate_reel(
             )
             fallback_ids = [getattr(m, "id", "?") for m in fallback_list]
             async with _html_semaphore:
+                await _pace_html_request()
                 logger.info(
                     "[reel %s] Generating %s HTML (total %.1fs, primary=%s, fallbacks=%s)...",
                     short, skill, cursor, primary_id, ", ".join(fallback_ids) or "none",

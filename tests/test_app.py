@@ -5,8 +5,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from agno.media import File
-from agno.models.google import Gemini
-from agno.models.groq import Groq
+from agno.models.deepseek import DeepSeek
 
 from backend import agents, bundles, corpus, main, narration, pipeline, records, tools, verifier
 from backend.agents import SavantResponses
@@ -109,30 +108,70 @@ def test_library_bundle_roundtrip_and_feed(db):
 
 
 def test_reel_html_models_wiring(monkeypatch):
-    monkeypatch.setenv("GOOGLE_API_KEY", "g-key")
-    monkeypatch.setenv("GROQ_API_KEY", "q-key")
-    monkeypatch.delenv("REEL_HTML_PROVIDER", raising=False)
+    monkeypatch.delenv("SAVANT_DEBUG", raising=False)
+    monkeypatch.delenv("SAVANT_DEBUG_LEVEL", raising=False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key")
     primary, fallbacks = agents.reel_html_models()
-    assert isinstance(primary, Gemini) and primary.id == "gemini-4-hydrogen"
+    assert isinstance(primary, DeepSeek) and primary.id == "deepseek-flash"
     assert len(fallbacks) == 2
-    assert isinstance(fallbacks[0], Gemini) and fallbacks[0].id == "gemini-3.8-flash"
-    assert isinstance(fallbacks[1], Groq) and fallbacks[1].id == "qwen/qwen3.8-27b"
+    assert isinstance(fallbacks[0], DeepSeek) and fallbacks[0].id == "deepseek-v4-pro"
+    assert isinstance(fallbacks[1], SavantResponses)
 
-    monkeypatch.setenv("REEL_HTML_PROVIDER", "groq")
-    groq_primary, groq_fallbacks = agents.reel_html_models()
-    assert isinstance(groq_primary, Groq) and groq_primary.id == "qwen/qwen3.8-27b"
-    assert [m.id for m in groq_fallbacks] == ["gemini-4-hydrogen", "gemini-3.8-flash"]
-    monkeypatch.delenv("REEL_HTML_PROVIDER", raising=False)
-
-    monkeypatch.delenv("GROQ_API_KEY", raising=False)
     agent = agents.reel_html_agent(agents.tools.available_skills()[0], "test")
-    assert isinstance(agent.model, Gemini) and agent.model.id == "gemini-4-hydrogen"
+    assert isinstance(agent.model, DeepSeek) and agent.model.id == "deepseek-flash"
+    assert agent.debug_mode is True
+    assert agent.debug_level == 2
 
-    monkeypatch.delenv("GOOGLE_API_KEY", raising=False)
-    monkeypatch.delenv("GEMINI_API_KEY", raising=False)
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
     fallback_primary, empty_fallbacks = agents.reel_html_models()
     assert isinstance(fallback_primary, SavantResponses)
     assert empty_fallbacks == []
+
+
+def test_backoff_honors_short_retry_hints_and_bails_on_daily_quota(monkeypatch):
+    from agno.exceptions import ModelProviderError
+
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(agents.asyncio, "sleep", fake_sleep)
+
+    attempts = []
+
+    async def rpm_flaky():
+        attempts.append(1)
+        if len(attempts) == 1:
+            raise ModelProviderError(message='429 Too Many Requests. "retryDelay": "8s"', status_code=429)
+        return "ok"
+
+    assert asyncio.run(agents.with_backoff(rpm_flaky)) == "ok"
+    assert sleeps and sleeps[0] >= 9.0
+
+    async def daily_exhausted():
+        raise ModelProviderError(
+            message='429 GenerateRequestsPerDayPerProjectPerModel-FreeTier, retryDelay: "49170s"',
+            status_code=429,
+        )
+
+    with pytest.raises(ModelProviderError):
+        asyncio.run(agents.with_backoff(daily_exhausted))
+
+
+def test_html_pacing_enforces_min_interval_for_free_tier(monkeypatch):
+    monkeypatch.setenv("REEL_HTML_MIN_INTERVAL_S", "4.0")
+    sleeps = []
+
+    async def fake_sleep(delay):
+        sleeps.append(delay)
+
+    monkeypatch.setattr(pipeline.asyncio, "sleep", fake_sleep)
+    monkeypatch.setattr(pipeline, "_last_html_request_at", 100.0)
+    monkeypatch.setattr(pipeline.time, "monotonic", lambda: 101.5)
+
+    asyncio.run(pipeline._pace_html_request())
+    assert len(sleeps) == 1 and pytest.approx(sleeps[0], abs=0.05) == 2.5
 
 
 def test_library_curriculum_and_rolling_batch_generation(db, monkeypatch):
@@ -459,47 +498,42 @@ def test_html_validator_rejects_external_urls_and_unknown_assets():
 
 def test_outline_and_grounded_reel_script_caches_library(db, monkeypatch):
     monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "ds-key")
     monkeypatch.setenv("INITIAL_REEL_BATCH", "1")
     seed_library()
 
     curr_agent = agents.curriculum_agent("test")
-    assert curr_agent.output_schema is CurriculumOutline
+    assert curr_agent.output_schema is CurriculumPlan
     assert curr_agent.model.extra_body == {"prompt_cache_key": "library"}
 
-    script_a = agents.reel_script_agent("graph", "t1")
-    script_b = agents.reel_script_agent("vox", "t2")
-    assert script_a.output_schema is GroundedReelScript
-    assert script_a.model.extra_body == {"prompt_cache_key": "library"}
-    assert script_a.instructions == script_b.instructions
+    script_fast = agents.reel_script_agent("graph", "t1")
+    assert script_fast.output_schema is ReelScript
+    assert isinstance(script_fast.model, DeepSeek) and script_fast.model.id == "deepseek-flash"
+    assert script_fast.use_json_mode is True
 
+    grounded_a = agents.grounded_reel_script_agent("graph", "t1")
+    grounded_b = agents.grounded_reel_script_agent("vox", "t2")
+    assert grounded_a.output_schema is GroundedReelScript
+    assert grounded_a.model.extra_body == {"prompt_cache_key": "library"}
+    assert grounded_a.instructions == grounded_b.instructions
+
+    # Seeded CurriculumPlan topic skips re-sending the library during reel script generation.
     monkeypatch.setattr(
         pipeline.agents, "curriculum_agent",
-        lambda run_key: FakeAgent(CurriculumOutline(library_title="Signals", topics=[
-            TopicOutline(chapter_ref="Ch. 4", title="Nyquist Limit", concept_summary="Why 2x frequency prevents aliasing."),
-            TopicOutline(chapter_ref="Ch. 5", title="Quantization Noise", concept_summary="Why step size sets SNR."),
+        lambda run_key: FakeAgent(CurriculumPlan(library_title="Signals", topics=[
+            make_topic(title="Nyquist Limit"),
+            make_topic(title="Quantization Noise"),
         ])),
     )
 
-    seen_prompts = []
+    seeded_calls = []
 
-    class CapturingScriptAgent:
+    class CapturingFastScriptAgent:
         async def arun(self, prompt, **kwargs):
-            seen_prompts.append(prompt)
+            seeded_calls.append({"prompt": prompt, "files": kwargs.get("files")})
             return SimpleNamespace(
-                content=GroundedReelScript(
+                content=ReelScript(
                     title="Stop spinning wheels backwards",
-                    key_facts=["Voiceband max frequency is 4 kHz.", "PCM samples at 8 kHz (2x Nyquist)."],
-                    faux_comments=[
-                        FauxComment(
-                            author="@maya_notes",
-                            kind="connection",
-                            text="Notes and slides link Nyquist directly to 8kHz voice PCM.",
-                            receipts=[
-                                SourceRef(source="notes.md", location="page 1", quote="Nyquist requires 2x max frequency sampling."),
-                                SourceRef(source="slides.md", location="slide 3", quote="PCM voice uses 8kHz sampling."),
-                            ],
-                        )
-                    ],
                     beats=[
                         Beat(narration="Hook.", visual_cue="Wheel strobe"),
                         Beat(narration="Mechanism.", visual_cue="8kHz wave"),
@@ -509,21 +543,55 @@ def test_outline_and_grounded_reel_script_caches_library(db, monkeypatch):
                 metrics=None,
             )
 
-    monkeypatch.setattr(pipeline.agents, "reel_script_agent", lambda skill, topic_id: CapturingScriptAgent())
+    monkeypatch.setattr(pipeline.agents, "reel_script_agent", lambda skill, topic_id: CapturingFastScriptAgent())
     monkeypatch.setattr(pipeline.agents, "reel_html_agent", lambda skill, topic_id: FakeAgent(VALID_HTML))
 
     asyncio.run(pipeline.sync_library())
 
-    assert len(seen_prompts) == 1
-    assert "Nyquist requires 2x max frequency sampling." in seen_prompts[0]
-    assert "PCM voice uses 8kHz sampling." in seen_prompts[0]
+    assert len(seeded_calls) == 1
+    assert seeded_calls[0]["files"] is None
+    assert "Voiceband max frequency is ~4kHz." in seeded_calls[0]["prompt"]
+    assert "Nyquist requires 2x max frequency sampling." not in seeded_calls[0]["prompt"]
     topics = records.list_topics()
     assert [t["status"] for t in topics] == ["ready", "pending"]
-    assert len(topics[0]["key_facts"]) == 2
-    assert len(topics[0]["faux_comments"]) == 1
     bundle = bundles.get_bundle(topics[0]["id"])
     assert len(bundle["faux_comments"]) == 1
     assert bundle["faux_comments"][0]["receipts"][0]["source"] == "notes.md"
+
+    # Legacy/unseeded topics without key_facts still ground against the full cached library once.
+    monkeypatch.setattr(
+        pipeline.agents, "grounded_reel_script_agent",
+        lambda skill, topic_id: CapturingFastScriptAgent(),
+    )
+    unseeded = records.replace_topics(
+        [TopicOutline(chapter_ref="Ch. 6", title="Aliasing", concept_summary="Why undersampling folds signals.").model_dump()],
+        initial_batch=1,
+    )
+    seen_prompts = []
+
+    class CapturingGroundedScriptAgent:
+        async def arun(self, prompt, **kwargs):
+            seen_prompts.append(prompt)
+            return SimpleNamespace(
+                content=GroundedReelScript(
+                    title="Folding frequencies",
+                    key_facts=["Voiceband max frequency is 4 kHz."],
+                    faux_comments=[],
+                    beats=[
+                        Beat(narration="Hook.", visual_cue="Wheel"),
+                        Beat(narration="Payoff.", visual_cue="Wave"),
+                    ],
+                ),
+                metrics=None,
+            )
+
+    monkeypatch.setattr(
+        pipeline.agents, "grounded_reel_script_agent",
+        lambda skill, topic_id: CapturingGroundedScriptAgent(),
+    )
+    asyncio.run(pipeline.generate_reel(unseeded[0]["id"]))
+    assert len(seen_prompts) == 1
+    assert "Nyquist requires 2x max frequency sampling." in seen_prompts[0]
 
 
 def test_provider_file_ready_skips_redundant_polling(db, monkeypatch):
@@ -1102,7 +1170,10 @@ def test_refresh_library_reports_failure_and_delete_last_doc_prunes_orphans(db, 
 def test_stopped_generation_ignores_stale_worker_completion(db, monkeypatch):
     seed_library()
     topics = records.replace_topics(
-        [make_topic(title="Slow Topic").model_dump(), make_topic(title="Failed Topic").model_dump()],
+        [
+            TopicOutline(chapter_ref="Ch. 1", title="Slow Topic", concept_summary="Slow concept").model_dump(),
+            make_topic(title="Failed Topic").model_dump(),
+        ],
         initial_batch=2,
     )
     t_slow, t_failed = topics[0]["id"], topics[1]["id"]
@@ -1117,7 +1188,7 @@ def test_stopped_generation_ignores_stale_worker_completion(db, monkeypatch):
         faux_comments=[],
         beats=[Beat(narration="Beat 1.", visual_cue="Wave")],
     )
-    monkeypatch.setattr(agents, "reel_script_agent", lambda *_a, **_k: FakeAgent(script_payload))
+    monkeypatch.setattr(agents, "grounded_reel_script_agent", lambda *_a, **_k: FakeAgent(script_payload))
     monkeypatch.setattr(agents, "reel_html_agent", lambda *_a, **_k: FakeAgent(VALID_HTML))
 
     async def scenario():
