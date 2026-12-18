@@ -104,8 +104,8 @@ describe("mobile pure helpers", () => {
       constructor() {
         this.parts = [];
       }
-      append(key, value) {
-        this.parts.push([key, value]);
+      append(key, value, filename) {
+        this.parts.push(filename ? [key, value, filename] : [key, value]);
       }
     }
     class MockXHR {
@@ -114,7 +114,7 @@ describe("mobile pure helpers", () => {
         this.url = url;
       }
       send(body) {
-        sent.push({ method: this.method, url: this.url, body });
+        sent.push({ method: this.method, url: this.url, timeout: this.timeout, body });
         this.status = 201;
         this.responseText = JSON.stringify({ added: [{ id: "d1" }] });
         this.onload();
@@ -129,9 +129,14 @@ describe("mobile pure helpers", () => {
       expect(res).toEqual({ added: [{ id: "d1" }] });
       expect(sent[0].method).toBe("POST");
       expect(sent[0].url).toBe("http://192.168.1.42:8000/api/library");
+      expect(sent[0].timeout).toBe(120_000);
       expect(sent[0].body.parts).toEqual([
         ["files", { uri: "file:///cache/book.pdf", name: "book.pdf", type: "application/pdf" }],
       ]);
+
+      const blob = { name: "notes.pdf" };
+      await api.upload([{ file: blob, name: "notes.pdf" }]);
+      expect(sent[1].body.parts).toEqual([["files", blob, "notes.pdf"]]);
     } finally {
       globalThis.FormData = origFormData;
       globalThis.XMLHttpRequest = origXHR;

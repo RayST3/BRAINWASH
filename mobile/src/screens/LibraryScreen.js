@@ -123,9 +123,11 @@ export default function LibraryScreen({
       act("more", () => api.moreReels(skillId));
     } else if (target.mode === "selected") {
       const ids = [...target.topicIds];
-      setSelectMode(false);
-      setSelectedIds([]);
-      act("selected", () => api.generateTopics(ids, skillId));
+      act("selected", async () => {
+        await api.generateTopics(ids, skillId);
+        setSelectMode(false);
+        setSelectedIds([]);
+      });
     } else if (target.mode === "retry") {
       act(target.topicId, () => api.retryTopic(target.topicId, skillId));
     } else {

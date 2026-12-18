@@ -153,6 +153,7 @@ function uploadFormData(path, form) {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open("POST", buildApiUrl(path), true);
+    xhr.timeout = 120_000;
     xhr.onload = () => {
       let body = null;
       try {

@@ -20,6 +20,14 @@ export default function UploadSheet({ visible, onClose, onDone }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
+  const handleClose = () => {
+    if (busy) return;
+    setFiles([]);
+    setUrl("");
+    setError("");
+    onClose?.();
+  };
+
   const pickFiles = async () => {
     setError("");
     try {
@@ -36,7 +44,16 @@ export default function UploadSheet({ visible, onClose, onDone }) {
         ],
       });
       if (!res.canceled && res.assets?.length) {
-        setFiles((prev) => [...prev, ...res.assets]);
+        setFiles((prev) => {
+          const seen = new Set(prev.map((f) => f.uri || f.name));
+          const unique = res.assets.filter((asset) => {
+            const key = asset.uri || asset.name;
+            if (!key || seen.has(key)) return false;
+            seen.add(key);
+            return true;
+          });
+          return [...prev, ...unique];
+        });
       }
     } catch (err) {
       setError(err.message || "Could not open file picker");
@@ -56,10 +73,14 @@ export default function UploadSheet({ visible, onClose, onDone }) {
     setBusy(true);
     setError("");
     try {
-      if (files.length) await api.upload(files);
-      if (url.trim()) await api.uploadUrl(url.trim());
-      setFiles([]);
-      setUrl("");
+      if (files.length) {
+        await api.upload(files);
+        setFiles([]);
+      }
+      if (url.trim()) {
+        await api.uploadUrl(url.trim());
+        setUrl("");
+      }
       onDone?.();
     } catch (err) {
       setError(err.message);
@@ -69,16 +90,16 @@ export default function UploadSheet({ visible, onClose, onDone }) {
   };
 
   return (
-    <Modal visible={visible} transparent animationType="slide" onRequestClose={onClose}>
+    <Modal visible={visible} transparent animationType="slide" onRequestClose={handleClose}>
       <KeyboardAvoidingView
         style={styles.backdrop}
         behavior={Platform.OS === "ios" ? "padding" : "height"}
       >
-        <Pressable style={StyleSheet.absoluteFill} onPress={onClose} />
+        <Pressable style={StyleSheet.absoluteFill} onPress={handleClose} />
         <View style={styles.sheet}>
           <View style={styles.header}>
             <Text style={styles.title}>Add to library</Text>
-            <Pressable style={styles.closeBtn} onPress={onClose} accessibilityLabel="Close upload">
+            <Pressable style={styles.closeBtn} onPress={handleClose} disabled={busy} accessibilityLabel="Close upload">
               <Text style={styles.closeText}>x</Text>
             </Pressable>
           </View>

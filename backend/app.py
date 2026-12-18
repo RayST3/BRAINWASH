@@ -188,7 +188,7 @@ def _resolve_requested_skill(payload: StyleRequest | None) -> str | None:
 
 
 class TopicBatchRequest(BaseModel):
-    topic_ids: list[str] = Field(min_length=1, max_length=30)
+    topic_ids: list[str] = Field(min_length=1, max_length=100)
     skill: str | None = None
 
 
