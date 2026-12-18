@@ -412,12 +412,33 @@ def clear_library_files() -> None:
 # --- Curriculum Topics -----------------------------------------------------
 
 def replace_topics(topics: list[dict], initial_batch: int = 4) -> list[dict]:
-    from .bundles import delete_bundle
+    from .bundles import get_bundle
 
+    existing_ready: dict[str, dict] = {}
     for old in list_topics():
-        delete_bundle(old["id"])
+        key = (old.get("title") or "").strip().lower()
+        if old.get("status") == "ready" and get_bundle(old["id"]) is not None and key and key not in existing_ready:
+            existing_ready[key] = old
         _delete(old["id"])
+
+    claimed_ids: set[str] = set()
+    queued_new = 0
     for idx, topic in enumerate(topics):
+        key = (topic.get("title") or "").strip().lower()
+        prior = existing_ready.get(key)
+        if prior is not None and prior["id"] not in claimed_ids:
+            claimed_ids.add(prior["id"])
+            _save({
+                **prior,
+                "idx": idx,
+                "chapter_ref": topic["chapter_ref"],
+                "title": topic["title"],
+                "concept_summary": topic["concept_summary"],
+            })
+            continue
+        status = "queued" if queued_new < initial_batch else "pending"
+        if status == "queued":
+            queued_new += 1
         _save({
             "app": APP,
             "kind": TOPIC,
@@ -429,7 +450,7 @@ def replace_topics(topics: list[dict], initial_batch: int = 4) -> list[dict]:
             "key_facts": topic.get("key_facts") or [],
             "faux_comments": topic.get("faux_comments") or [],
             "skill": "",
-            "status": "queued" if idx < initial_batch else "pending",
+            "status": status,
             "error": None,
             "created_at": now(),
             "completed_at": None,

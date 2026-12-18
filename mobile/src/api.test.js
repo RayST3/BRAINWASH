@@ -17,8 +17,8 @@ vi.mock("expo-notifications", () => ({
 vi.mock("expo-file-system", () => ({ File: class {}, Paths: { cache: "" } }));
 vi.mock("expo-sharing", () => ({ isAvailableAsync: async () => false, shareAsync: async () => {} }));
 
-import { inlineAnimationScripts, referencedVendorScripts, resolveAnimationAssetUrls } from "./api/client";
-import { buildApiUrl, normalizeBaseUrl } from "./api/config";
+import { api, inlineAnimationScripts, referencedVendorScripts, resolveAnimationAssetUrls } from "./api/client";
+import { buildApiUrl, normalizeBaseUrl, resetApiBaseUrl, setApiBaseUrlInMemory } from "./api/config";
 import { parseSseBuffer } from "./api/events";
 import { buildSseNotificationPayload } from "./notifications";
 import { collectInsights, computeCacheStats, formatCount, slugifyFilename } from "./utils";
@@ -95,5 +95,52 @@ describe("mobile pure helpers", () => {
       body: "See Ch. 4",
       data: { type: "dm_reply", thread_id: "t9" },
     });
+  });
+
+  it("uploads picked native files via XMLHttpRequest to bypass Expo fetch FormData rejection", async () => {
+    setApiBaseUrlInMemory("http://192.168.1.42:8000");
+    const sent = [];
+    class MockFormData {
+      constructor() {
+        this.parts = [];
+      }
+      append(key, value, filename) {
+        this.parts.push(filename ? [key, value, filename] : [key, value]);
+      }
+    }
+    class MockXHR {
+      open(method, url) {
+        this.method = method;
+        this.url = url;
+      }
+      send(body) {
+        sent.push({ method: this.method, url: this.url, timeout: this.timeout, body });
+        this.status = 201;
+        this.responseText = JSON.stringify({ added: [{ id: "d1" }] });
+        this.onload();
+      }
+    }
+    const origFormData = globalThis.FormData;
+    const origXHR = globalThis.XMLHttpRequest;
+    globalThis.FormData = MockFormData;
+    globalThis.XMLHttpRequest = MockXHR;
+    try {
+      const res = await api.upload([{ uri: "file:///cache/book.pdf", name: "book.pdf", mimeType: "application/pdf" }]);
+      expect(res).toEqual({ added: [{ id: "d1" }] });
+      expect(sent[0].method).toBe("POST");
+      expect(sent[0].url).toBe("http://192.168.1.42:8000/api/library");
+      expect(sent[0].timeout).toBe(120_000);
+      expect(sent[0].body.parts).toEqual([
+        ["files", { uri: "file:///cache/book.pdf", name: "book.pdf", type: "application/pdf" }],
+      ]);
+
+      const blob = { name: "notes.pdf" };
+      await api.upload([{ file: blob, name: "notes.pdf" }]);
+      expect(sent[1].body.parts).toEqual([["files", blob, "notes.pdf"]]);
+    } finally {
+      globalThis.FormData = origFormData;
+      globalThis.XMLHttpRequest = origXHR;
+      await resetApiBaseUrl();
+    }
   });
 });

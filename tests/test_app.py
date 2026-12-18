@@ -993,7 +993,157 @@ def test_push_registration_relay_and_pipeline_triggers(db, monkeypatch):
     assert [d["type"] for _, _, d in triggers] == ["comment_reply", "dm_reply"]
 
 
+def test_replace_topics_preserves_existing_feed_reels(db):
+    seed_library()
+    initial = records.replace_topics(
+        [make_topic(title="Keep Me").model_dump(), make_topic(title="Old Extra").model_dump()],
+        initial_batch=2,
+    )
+    keep_id, extra_id = initial[0]["id"], initial[1]["id"]
+    for t_id, title in [(keep_id, "Keep Me"), (extra_id, "Old Extra")]:
+        records.set_topic_skill(t_id, "graph")
+        records.set_topic_status(t_id, "ready")
+        bundles.save_bundle(
+            records.get_library_state(),
+            records.library_stats(),
+            {**records.get_topic(t_id), "skill": "graph"},
+            title,
+            [{"narration": "Line.", "start": 0.0, "duration": 2.0}],
+            html=VALID_HTML,
+            verified=True,
+        )
+
+    updated = records.replace_topics(
+        [make_topic(title="keep me").model_dump(), make_topic(title="Brand New").model_dump()],
+        initial_batch=1,
+    )
+    assert updated[0]["id"] == keep_id
+    assert updated[0]["status"] == "ready"
+    assert updated[1]["title"] == "Brand New"
+    assert updated[1]["status"] == "queued"
+    # Existing feed bundles (including topics omitted from the updated outline) are preserved.
+    feed_ids = {item["bundle_id"] for item in bundles.feed_items()}
+    assert feed_ids == {keep_id, extra_id}
 
 
+def test_stop_generation_and_selective_topic_batch_endpoints(db, monkeypatch):
+    seed_library()
+    topics = records.replace_topics(
+        [
+            make_topic(title="Topic One").model_dump(),
+            make_topic(title="Topic Two").model_dump(),
+            make_topic(title="Topic Three").model_dump(),
+        ],
+        initial_batch=1,
+    )
+    t1, t2, t3 = topics[0]["id"], topics[1]["id"], topics[2]["id"]
 
+    with TestClient(main.app) as client:
+        records.set_topic_status(t1, "generating")
+        records.set_library_status("generating")
+        stop_one = client.post(f"/api/topics/{t1}/stop")
+        assert stop_one.status_code == 200
+        assert records.get_topic(t1)["status"] == "pending"
+        assert records.get_library_state()["status"] == "idle"
+
+        records.set_topic_status(t1, "generating")
+        records.set_topic_status(t2, "queued")
+        records.set_library_status("generating")
+        stop_all = client.post("/api/library/stop")
+        assert stop_all.status_code == 200
+        assert records.get_topic(t1)["status"] == "pending"
+        assert records.get_topic(t2)["status"] == "pending"
+        assert records.get_library_state()["status"] == "idle"
+
+        scheduled = []
+        monkeypatch.setattr(pipeline, "schedule_topic", lambda tid, skill=None: scheduled.append((tid, skill)))
+        batch = client.post("/api/topics/generate", json={"topic_ids": [t2, t3], "skill": "vox"})
+        assert batch.status_code == 200
+        assert batch.json() == {"scheduled": [t2, t3], "skill": "vox"}
+        assert scheduled == [(t2, "vox"), (t3, "vox")]
+        assert records.get_topic(t2)["status"] == "queued"
+        assert records.get_topic(t3)["status"] == "queued"
+
+
+def test_refresh_library_reports_failure_and_delete_last_doc_prunes_orphans(db, monkeypatch):
+    seed_library()
+    docs = records.list_documents()
+    assert docs
+    initial = records.replace_topics([make_topic(title="Old Topic").model_dump()], initial_batch=1)
+    old_id = initial[0]["id"]
+    records.set_topic_skill(old_id, "vox")
+    records.set_topic_status(old_id, "ready")
+    bundles.save_bundle(
+        records.get_library_state(),
+        records.library_stats(),
+        {**records.get_topic(old_id), "skill": "vox"},
+        "Old Topic",
+        [{"narration": "Line.", "start": 0.0, "duration": 2.0}],
+        html=VALID_HTML,
+        verified=True,
+    )
+
+    # Replace with a brand-new topic that fails; orphaned old bundle must not mask the failure.
+    new_topics = records.replace_topics([make_topic(title="New Topic").model_dump()], initial_batch=1)
+    new_id = new_topics[0]["id"]
+    records.set_library_status("generating")
+    records.set_topic_status(new_id, "failed", "Provider error")
+    pipeline._refresh_library()
+    assert records.get_library_state()["status"] == "failed"
+
+    # Deleting all remaining documents stops generation and removes orphaned bundles too.
+    for d in docs:
+        pipeline.delete_document(d["id"])
+    assert records.list_documents() == []
+    assert bundles.feed_items() == []
+    assert records.get_library_state()["status"] == "idle"
+
+
+def test_stopped_generation_ignores_stale_worker_completion(db, monkeypatch):
+    seed_library()
+    topics = records.replace_topics(
+        [make_topic(title="Slow Topic").model_dump(), make_topic(title="Failed Topic").model_dump()],
+        initial_batch=2,
+    )
+    t_slow, t_failed = topics[0]["id"], topics[1]["id"]
+    records.set_topic_status(t_failed, "failed", "Earlier failure")
+    records.set_topic_status(t_slow, "queued")
+    records.set_library_status("generating")
+
+    monkeypatch.setenv("SUBQ_API_KEY", "test-key")
+    script_payload = GroundedReelScript(
+        title="Slow Reel",
+        key_facts=["Fact 1"],
+        faux_comments=[],
+        beats=[Beat(narration="Beat 1.", visual_cue="Wave")],
+    )
+    monkeypatch.setattr(agents, "reel_script_agent", lambda *_a, **_k: FakeAgent(script_payload))
+    monkeypatch.setattr(agents, "reel_html_agent", lambda *_a, **_k: FakeAgent(VALID_HTML))
+
+    async def scenario():
+        started = asyncio.Event()
+        release = asyncio.Event()
+        orig_to_thread = asyncio.to_thread
+
+        async def controlled_to_thread(fn, *args, **kwargs):
+            if fn is corpus.library_payload:
+                started.set()
+                await release.wait()
+                return ("prompt", [], [])
+            return await orig_to_thread(fn, *args, **kwargs)
+
+        monkeypatch.setattr(pipeline.asyncio, "to_thread", controlled_to_thread)
+        task = pipeline.schedule_topic(t_slow)
+        await started.wait()
+        pipeline.stop_generation()
+        release.set()
+        try:
+            await task
+        except asyncio.CancelledError:
+            pass
+
+    asyncio.run(scenario())
+    assert records.get_topic(t_slow)["status"] == "pending"
+    assert bundles.get_bundle(t_slow) is None
+    assert records.get_library_state()["status"] == "idle"
 
